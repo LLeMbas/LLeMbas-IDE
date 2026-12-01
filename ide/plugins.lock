@@ -1,0 +1,8 @@
+# The third-party plugins of LLeMbas IDE, each at exactly one commit. install.sh fetches that
+# commit with git and refuses anything else; nothing here is ever updated by the installed IDE.
+# name  where(start|opt)  url  commit  licence  version
+mini.nvim        start  https://github.com/nvim-mini/mini.nvim              1345d191bb3da9c7b0e977f4387c5761f9bff68d  MIT         v0.18.0
+blink.cmp        start  https://github.com/Saghen/blink.cmp                 78336bc89ee5365633bcf754d93df01678b5c08f  MIT         v1.10.2
+conform.nvim     start  https://github.com/stevearc/conform.nvim            3543d000dafbc41cc7761d860cfdb24e82154f75  MIT         v9.1.0
+nvim-lspconfig   start  https://github.com/neovim/nvim-lspconfig            4648fd8ba5c678d7e2db75ae44ffac269bb589d8  Apache-2.0  v2.13.0
+nvim-treesitter  opt    https://github.com/nvim-treesitter/nvim-treesitter  cf12346a3414fa1b06af75c79faebe7f76df080a  Apache-2.0  master

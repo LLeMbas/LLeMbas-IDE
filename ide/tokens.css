@@ -1,0 +1,73 @@
+/*
+  The colours of LLeMbas, as the LLeMbas server's tokens.css declares them: its two themes,
+  moria (dark) and shire (light). A copy of the colour declarations only; the server's file is
+  the source. scripts/gen-ide-theme.py turns this into the editor's colourscheme.
+*/
+
+:root[data-theme="moria"] {
+  --bg: #0B0D10;
+  --bg-sunken: #07090B;
+  --surface: #11151A;
+  --surface-raised: #171C22;
+  --surface-hover: #1D232B;
+  --surface-active: #232B34;
+  --border: #26303A;
+  --border-strong: #5C6976;
+  --ink: #E2E8EC;
+  --ink-muted: #A6B2BC;
+  --ink-faint: #808D98;
+  --ink-inverse: #07090B;
+  --accent: #8FD8E8;
+  --accent-hover: #B4E6F1;
+  --accent-ink: #061418;
+  --accent-soft: rgba(143, 216, 232, 0.12);
+  --selection: rgba(143, 216, 232, 0.32);
+  --leaf: #7EE081;
+  --leaf-hover: #A2EAA3;
+  --leaf-soft: rgba(126, 224, 129, 0.12);
+  --danger: #F0735F;
+  --danger-hover: #F4907F;
+  --danger-soft: rgba(240, 115, 95, 0.13);
+  --success: #5FD6B0;
+  --success-soft: rgba(95, 214, 176, 0.13);
+  --warning: #F0A840;
+  --warning-soft: rgba(240, 168, 64, 0.13);
+  --bubble-user: #161C23;
+  --bubble-assistant: transparent;
+  --code-bg: #07090B;
+  --code-border: #26303A;
+}
+
+:root[data-theme="shire"] {
+  --bg: #F1EAD6;
+  --bg-sunken: #E7DEC6;
+  --surface: #F8F3E5;
+  --surface-raised: #FCF9F0;
+  --surface-hover: #ECE4CF;
+  --surface-active: #E2D8BD;
+  --border: #CBBF9D;
+  --border-strong: #2A2E22;
+  --ink: #1F2418;
+  --ink-muted: #474D3B;
+  --ink-faint: #5E6250;
+  --ink-inverse: #F8F3E5;
+  --accent: #285F3C;
+  --accent-hover: #1F4D30;
+  --accent-ink: #F8F3E5;
+  --accent-soft: rgba(40, 95, 60, 0.1);
+  --selection: rgba(40, 95, 60, 0.24);
+  --leaf: #3D6B1C;
+  --leaf-hover: #2F5615;
+  --leaf-soft: rgba(61, 107, 28, 0.1);
+  --danger: #A3321F;
+  --danger-hover: #862818;
+  --danger-soft: rgba(163, 50, 31, 0.1);
+  --success: #2B6A55;
+  --success-soft: rgba(43, 106, 85, 0.1);
+  --warning: #7E5200;
+  --warning-soft: rgba(126, 82, 0, 0.1);
+  --bubble-user: #ECE4CF;
+  --bubble-assistant: transparent;
+  --code-bg: #F1EAD6;
+  --code-border: #CBBF9D;
+}

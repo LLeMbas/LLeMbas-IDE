@@ -1,0 +1,6 @@
+# SHA-256 of the official Neovim release tarballs for the version in neovim.version, as published
+# with the release at https://github.com/neovim/neovim/releases. install.sh refuses anything else.
+bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86_64.tar.gz
+30a7b798b35426f6d3197c6b780f6f3860125c14f8cc12d10df1d43e60aee4eb  nvim-linux-arm64.tar.gz
+465d836c7a5bf950f026c4f2debc4764f5699a26e56f431da098bcbbfeab2c70  nvim-macos-arm64.tar.gz
+1a50e1483158dd5a12e7ebdbdef194848950e25589e948ddfa00ec02fd49c7b5  nvim-macos-x86_64.tar.gz

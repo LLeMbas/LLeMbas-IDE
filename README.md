@@ -20,6 +20,24 @@ If the editor does not find `lembas` (an editor started from the desktop does no
 shell's `PATH`) it also looks in `~/.local/bin`, where the CLI's installer puts it; anywhere else,
 set the command to the program's full path (`cmd` in Neovim's `setup`, *LLeMbas: Command* in VS Code).
 
+## LLeMbas IDE: the whole editor, one script
+
+<!-- ide:begin -->
+A complete Neovim IDE with LLeMbas built in, installed for one user by one script: a pinned
+Neovim, a ready configuration (explorer, fuzzy finder, Treesitter, language servers, completion,
+git, sessions, key hints), the LLeMbas theme and the plugin below. It keeps its own directories
+and never touches a Neovim configuration of your own.
+
+```sh
+curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/latest/download/install.sh | bash
+llembas-ide
+```
+
+What it installs and where, the keys, how to make it yours, updating, removing and what leaves
+the machine: [`ide/README.md`](ide/README.md). The installer is [`ide/install.sh`](ide/install.sh);
+`scripts/test-ide.sh` tests it and `scripts/package-ide.sh` writes its release files.
+<!-- ide:end -->
+
 ## Neovim
 
 Needs Neovim 0.10 or newer. The plugin lives in `nvim/`, so the runtime path points there.

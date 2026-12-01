@@ -71,6 +71,17 @@ itself where its source is at hand.
 ### Fixed (VS Code / VSCodium)
 
 - A line the agent never ended was kept for ever (now at most 64 MB, as in Neovim).
+### Added (LLeMbas IDE)
+
+- **LLeMbas IDE: a complete Neovim editor with LLeMbas built in, installed by one script** (`ide/install.sh`, later `curl … | bash`). For one user, without root, under its own `NVIM_APPNAME` (`llembas-ide`): a Neovim configuration of your own is never read or written.
+  - A **pinned Neovim** release (0.12.7), its SHA-256 checked before unpacking; or a Neovim of your own, 0.10 or newer, with `--nvim-bin`.
+  - **Five third-party plugins, each at one pinned commit** (`ide/plugins.lock`; licences in `ide/THIRD_PARTY.md`, all MIT or Apache-2.0), placed as plain Neovim packages: no plugin manager, nothing fetched or updated when the editor starts. 19 Treesitter grammars are compiled at install when a C compiler is there (`ide/parsers.lock`); otherwise Neovim's bundled ones are used.
+  - **The editor**: file explorer, fuzzy finder (files, text, buffers, symbols), Treesitter highlighting, language servers found on `PATH` through Neovim's own client (`:LLeMbasIdeLsp` says which are found and how to install the others; the IDE downloads none), a completion menu that leaves `<Tab>` to LLeMbas's suggestions, git signs and diffs, statusline and buffer line, key hints, comment, surround, autopairs, a terminal, problem lists, format on demand, one session per directory. One leader-key map: `:LLeMbasIdeKeys`.
+  - **LLeMbas built in**: chat, ask, rewrite, explain, fix and generate under `<Space>l`, suggestions on and off, model, mode and state in the statusline, sign-in from the start screen. Nothing is predefined, and the editor works fully without a server.
+  - **The LLeMbas look**: a start screen with the mark, and the colourscheme `llembas` (dark `moria`, light `shire`) generated from the design tokens by `scripts/gen-ide-theme.py`.
+  - **A launcher**, `llembas-ide`, with `--version`, `doctor`, `update` and `uninstall`, and a menu entry.
+  - Everything is built in a staging directory and started there once before it replaces what is installed; a failure leaves things exactly as they were. `--dry-run` prints every action.
+  - `scripts/test-ide.sh` tests it; `scripts/package-ide.sh` writes the release files (`install.sh`, `llembas-ide-<version>.tar.gz`, `SHA256SUMS`).
 
 ## [1.0.0-beta.5] — 2026-11-27
 
