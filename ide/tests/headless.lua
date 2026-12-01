@@ -325,7 +325,10 @@ local function run()
   -- The person's own file.
   check("lua/user/init.lua exists, and is loaded last when it says something", function()
     eq(vim.fn.filereadable(vim.fn.stdpath("config") .. "/lua/user/init.lua"), 1)
-    if vim.env.IDE_TEST_USER == "1" then eq(vim.g.llembas_ide_test_user, 42) end
+    if vim.env.IDE_TEST_USER == "1" then
+      eq(vim.g.llembas_ide_test_user, 42)
+      eq(vim.g.llembas_ide_test_plugin, "loaded", "the person's own plugin in pack/user/start")
+    end
   end)
 
   vim.g.llembas_ide_no_session = true

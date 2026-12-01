@@ -1,7 +1,6 @@
 # LLeMbas IDE
 
-LLeMbas in your editor: a Neovim plugin, a VS Code / VSCodium extension, and LLeMbas IDE, a
-complete Neovim editor with the plugin built in.
+LLeMbas in your editor: a Neovim plugin, and a VS Code / VSCodium extension.
 
 Both are clients of the [LLeMbas CLI](https://github.com/LLeMbas/LLeMbas-CLI). The CLI is the agent:
 it holds the sign-in to your LLeMbas server, the models, the tools and the permissions. The editor
