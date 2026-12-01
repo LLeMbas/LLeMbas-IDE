@@ -175,7 +175,8 @@ nvim_quiet() {
 }
 
 git_quiet() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git "$@"
+  # Nobody's git configuration, no questions, and no transport but https (or a local mirror).
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:file git "$@"
 }
 
 # The lines of a lock file that say something.
@@ -654,7 +655,7 @@ install_from() {
     {
       printf '[Desktop Entry]\nType=Application\nName=LLeMbas IDE\nGenericName=Text Editor\n'
       printf 'Comment=A complete Neovim editor with LLeMbas built in\n'
-      printf 'Exec=%s %%F\nTryExec=%s\nIcon=%s\nTerminal=true\n' "$launcher" "$launcher" "$APP"
+      printf 'Exec="%s" %%F\nTryExec=%s\nIcon=%s\nTerminal=true\n' "$launcher" "$launcher" "$APP"
       printf 'Categories=Development;TextEditor;IDE;\nKeywords=editor;code;neovim;llembas;\n'
       printf 'MimeType=text/plain;\nStartupNotify=false\n'
     } >"$TMP/desktop"
