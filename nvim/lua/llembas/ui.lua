@@ -93,6 +93,11 @@ end
 --- Open a read-only floating window with rounded borders (`q` or `<Esc>` closes).
 function M.float(title, lines, opts)
   opts = opts or {}
+  local flat = {}
+  for _, l in ipairs(lines) do
+    for _, part in ipairs(vim.split(tostring(l), "\n", { plain = true })) do flat[#flat + 1] = (part:gsub("\r", "")) end
+  end
+  lines = flat
   local b = vim.api.nvim_create_buf(false, true)
   vim.bo[b].buftype = "nofile"
   vim.bo[b].bufhidden = "wipe"

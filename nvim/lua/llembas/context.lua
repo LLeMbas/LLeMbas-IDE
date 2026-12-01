@@ -115,43 +115,110 @@ function M.buffer_of(path)
   end
 end
 
+--- A buffer's text as it would be saved: its lines with the file's line ends, and a last line
+--- break when the file has one.
+local function buffer_text(buf)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  if #lines == 1 and lines[1] == "" then return "" end
+  local nl = vim.bo[buf].fileformat == "dos" and "\r\n" or "\n"
+  return table.concat(lines, nl) .. ((vim.bo[buf].eol or vim.bo[buf].fixeol) and nl or "")
+end
+
+-- What the agent wrote last into a buffer, and the buffer's change count right after: while the
+-- buffer has not changed since, the agent is given back exactly the text it wrote. It compares
+-- texts to know whether a file changed behind it, and a buffer never holds a text quite as it
+-- was written (line ends are the file's, the last line break is the editor's).
+local written = {} -- buf -> { tick, content }
+
+--- Whether `text` is UTF-8 text: no NUL, and no byte that is not part of a character.
+local function valid_utf8(text)
+  local i, n = 1, #text
+  while i <= n do
+    i = text:find("[%z\128-\255]", i)
+    if not i then return true end
+    local c = text:byte(i)
+    local more = (c >= 0xC2 and c <= 0xDF) and 1 or (c >= 0xE0 and c <= 0xEF) and 2 or (c >= 0xF0 and c <= 0xF4) and 3 or nil
+    if not more or i + more > n then return false end
+    for k = 1, more do
+      local b = text:byte(i + k)
+      if b < 0x80 or b > 0xBF then return false end
+    end
+    i = i + more + 1
+  end
+  return true
+end
+M._valid_utf8 = valid_utf8
+
 --- The agent writes a file (ACP `fs/write_text_file`): one that is open here gets the text in its
---- buffer and is saved at once, so the buffer and the disk agree when the agent is answered. A file
---- that is not open is refused, and the agent writes the disk itself.
+--- buffer and is saved at once, so the buffer and the disk agree when the agent is answered; one
+--- that is not open is written to the disk. Either way the text is the file's content before the
+--- answer, as ACP asks -- an editor that answers reads must take writes too, or the agent could
+--- never change a file it has read here.
 function M.write_for_agent(params, reply)
   local path, content = params.path, params.content
-  if type(path) ~= "string" or type(content) ~= "string" then return reply(nil, { code = -32602, message = "no path or no text" }) end
+  if type(path) ~= "string" or type(content) ~= "string" or not path:match("^/") then
+    return reply(nil, { code = -32602, message = "an absolute path and the content are needed" })
+  end
   local buf = M.buffer_of(path)
-  if not buf then return reply(nil, { code = -32002, message = "not open in the editor" }) end
+  if not buf then
+    local dir = vim.fs.dirname(path)
+    if vim.fn.isdirectory(dir) == 0 and not pcall(vim.fn.mkdir, dir, "p") then
+      return reply(nil, { code = -32002, message = "the editor could not make the folder " .. dir })
+    end
+    local f, err = io.open(path, "wb")
+    if not f then return reply(nil, { code = -32002, message = "the editor could not write it: " .. tostring(err) }) end
+    f:write(content)
+    f:close()
+    return reply(vim.NIL)
+  end
   if not vim.bo[buf].modifiable or vim.bo[buf].readonly then
     return reply(nil, { code = -32002, message = "the editor holds that file read-only" })
   end
   local lines = vim.split((content:gsub("\r\n", "\n")), "\n", { plain = true })
-  if lines[#lines] == "" and #lines > 1 then table.remove(lines) end
+  local ends = lines[#lines] == ""
+  if ends and #lines > 1 then table.remove(lines) end
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   -- Saved as it is: no autocommand (a formatter) may change what the agent believes it wrote.
   local ok, err = pcall(vim.api.nvim_buf_call, buf, function() vim.cmd("silent noautocmd write!") end)
   if not ok then return reply(nil, { code = -32002, message = "the editor could not save it: " .. tostring(err) }) end
+  written[buf] = { tick = vim.api.nvim_buf_get_changedtick(buf), content = content }
   reply(vim.NIL)
 end
 
 --- The agent asks for a file's text (ACP `fs/read_text_file`): a file open here is answered from its
---- buffer, saved or not, so the agent sees what you see. Anything else is read from disk.
+--- buffer, saved or not, so the agent sees what you see. Anything else is read from disk, byte for
+--- byte. A file that is not text is refused, and the agent reads the disk itself.
 function M.read_for_agent(params, reply)
   local path = params.path
   if type(path) ~= "string" or path == "" then return reply(nil, { code = -32602, message = "no path" }) end
-  local lines
+  local text
   local buf = M.buffer_of(path)
   if buf then
-    lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local w = written[buf]
+    if w and w.tick == vim.api.nvim_buf_get_changedtick(buf) then text = w.content
+    else
+      written[buf] = nil
+      text = buffer_text(buf)
+    end
   else
-    local ok, read = pcall(vim.fn.readfile, path)
-    if not ok then return reply(nil, { code = -32002, message = "cannot read " .. path }) end
-    lines = read
+    local f = io.open(path, "rb")
+    if not f then return reply(nil, { code = -32002, message = "cannot read " .. path }) end
+    text = f:read("*a") or ""
+    f:close()
+    if not valid_utf8(text) then return reply(nil, { code = -32002, message = "not a text file: " .. path }) end
   end
-  local first = math.max(1, tonumber(params.line) or 1)
-  local last = params.limit and (first + tonumber(params.limit) - 1) or #lines
-  reply({ content = table.concat(vim.list_slice(lines, first, last), "\n") })
+  if params.line or params.limit then
+    local lines = vim.split(text, "\n", { plain = true })
+    local first = math.max(1, tonumber(params.line) or 1)
+    local last = tonumber(params.limit) and (first + tonumber(params.limit) - 1) or #lines
+    text = table.concat(vim.list_slice(lines, first, last), "\n")
+  end
+  reply({ content = text })
 end
+
+vim.api.nvim_create_autocmd({ "BufWipeout", "BufUnload" }, {
+  group = vim.api.nvim_create_augroup("llembas-context", { clear = true }),
+  callback = function(ev) written[ev.buf] = nil end,
+})
 
 return M

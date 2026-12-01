@@ -244,19 +244,22 @@ local function run_edit(buf, first, last, instruction, verb)
     if not conn then
       rewriting[buf] = nil
       written_by_id[id] = nil
-      return vim.notify("LLeMbas: the agent did not start", vim.log.levels.ERROR)
+      vim.api.nvim_echo({ { "" } }, false, {})
+      return vim.notify("LLeMbas: " .. (L._state.start_error or "the agent did not start"), vim.log.levels.ERROR)
     end
     local body_text = table.concat(text, "\n")
     if body_text == "" then body_text = " " end
     conn:request("_lembas/edit", {
       id = id, cwd = vim.fn.getcwd(), sessionId = L._state.session, path = name ~= "" and name or nil,
       text = body_text, before = table.concat(before, "\n"), after = table.concat(after, "\n"),
-      language = vim.bo[buf].filetype, instruction = instruction, model = L.config.model,
+      language = vim.bo[buf].filetype ~= "" and vim.bo[buf].filetype or nil, instruction = instruction,
+      -- With a session its model writes; without one, the model a session here would start on.
+      model = (not L._state.session) and L.config.model or nil,
     }, function(err, r)
       if rewriting[buf] == id then rewriting[buf] = nil end
       written_by_id[id] = nil
       vim.api.nvim_echo({ { "" } }, false, {})
-      if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+      if err then return vim.notify("LLeMbas: " .. L._say(err), vim.log.levels.ERROR) end
       if not r or r.cancelled or not vim.api.nvim_buf_is_valid(buf) then return end
       if vim.api.nvim_buf_get_changedtick(buf) ~= tick then
         return vim.notify("LLeMbas: the buffer changed while the rewrite was written; nothing is shown. Ask again.", vim.log.levels.WARN)

@@ -7,7 +7,41 @@ local ns = vim.api.nvim_create_namespace("llembas-complete")
 local st = { timer = nil, seq = 0, asked = nil, shown = nil, off = nil, said = false, last_warm = nil, installed = false }
 
 local PREFIX_MAX, SUFFIX_MAX = 16000, 4000
-local REFUSALS = { no_model = true, not_allowed = true, not_logged_in = true, unsupported = true }
+-- Refusals that stay true until something is changed: said once, and typing asks no more.
+local REFUSALS = { no_model = true, not_allowed = true, unknown_model = true, not_logged_in = true, unsupported = true }
+-- What to do about each, said after the server's own sentence.
+local HINTS = {
+  no_model = ":LLeMbasAutocompleteModel chooses one",
+  not_allowed = ":LLeMbasAutocompleteModel chooses another",
+  unknown_model = ":LLeMbasAutocompleteModel chooses another",
+  unsupported = "it needs a newer LLeMbas server or CLI",
+}
+
+--- The last `max` bytes of `text`, or its first, never cutting a character in two.
+local function tail_bytes(text, max)
+  if #text <= max then return text end
+  local at = #text - max + 1
+  while at <= #text and text:byte(at) >= 0x80 and text:byte(at) <= 0xBF do at = at + 1 end
+  return text:sub(at)
+end
+local function head_bytes(text, max)
+  if #text <= max then return text end
+  local at = max
+  while at > 0 and text:byte(at + 1) and text:byte(at + 1) >= 0x80 and text:byte(at + 1) <= 0xBF do at = at - 1 end
+  return text:sub(1, at)
+end
+M._tail_bytes, M._head_bytes = tail_bytes, head_bytes
+
+--- Say why no suggestion comes. Asked for on the key, it is said whole; while you type it is one
+--- short line, so that nothing waits for a key press — `:LLeMbasStatus` has the whole of it.
+local function say(text, manual)
+  if not manual then
+    local room = math.max(40, vim.o.columns - 12)
+    local tail = "… (:LLeMbasStatus)"
+    if vim.fn.strdisplaywidth(text) > room then text = vim.fn.strcharpart(text, 0, room - vim.fn.strdisplaywidth(tail)) .. tail end
+  end
+  vim.notify("LLeMbas: " .. text, vim.log.levels.WARN)
+end
 
 local LENGTH_PRESETS = {
   auto = { tokens = nil, instruction = "" },
@@ -154,8 +188,7 @@ function M.request(manual)
   before[#before + 1] = line:sub(1, col)
   table.insert(after, 1, line:sub(col + 1))
   local prefix, suffix = table.concat(before, "\n"), table.concat(after, "\n")
-  if #prefix > PREFIX_MAX then prefix = prefix:sub(-PREFIX_MAX) end
-  if #suffix > SUFFIX_MAX then suffix = suffix:sub(1, SUFFIX_MAX) end
+  prefix, suffix = tail_bytes(prefix, PREFIX_MAX), head_bytes(suffix, SUFFIX_MAX)
   cancel()
   local seq = st.seq
   L()._connect(function(conn)
@@ -163,12 +196,20 @@ function M.request(manual)
     if not conn then
       -- An agent that does not start is not started again at every pause: once a minute at most.
       st.wait_until = vim.uv.now() + 60000
-      if manual then vim.notify("LLeMbas: " .. (L()._state.start_error or "the agent did not start"), vim.log.levels.WARN) end
+      st.why = L()._state.start_error or "the agent did not start"
+      if manual or not st.said_start then
+        st.said_start = true
+        say("no suggestions: " .. st.why, manual)
+      end
       return
     end
     if not L()._state.caps.editor then
-      st.off = "this LLeMbas CLI does not offer autocomplete yet"
-      if manual then vim.notify("LLeMbas: " .. st.off, vim.log.levels.WARN) end
+      st.off = "this LLeMbas CLI has no autocomplete yet. Update the CLI."
+      st.why = st.off
+      if manual or not st.said then
+        st.said = true
+        say("no suggestions: " .. st.off, manual)
+      end
       return
     end
     local id = ("c%d"):format(seq)
@@ -192,28 +233,31 @@ function M.request(manual)
       if seq ~= st.seq then return end
       if err then
         local reason = (type(err.data) == "table" and type(err.data.reason) == "string") and err.data.reason or ""
-        local msg = tostring(err.message or "completion failed")
-        if REFUSALS[reason] or reason == "" then
-          -- Permanent refusal (e.g. no model): said once, stops asking until a model is chosen.
-          st.off = msg
+        local msg = L()._say(err)
+        if REFUSALS[reason] then
+          -- It stays refused until something is changed: said once, and typing asks no more.
+          st.off = msg .. (HINTS[reason] and (" (" .. HINTS[reason] .. ")") or "")
+          st.why = st.off
           if manual or not st.said then
             st.said = true
-            vim.notify("LLeMbas: no suggestions: " .. st.off .. " (:LLeMbasAutocompleteModel chooses a model)", vim.log.levels.WARN)
+            say("no suggestions: " .. st.off, manual)
           end
         else
-          -- Transient server failure: pause briefly instead of shutting off permanently.
+          -- Anything else may pass (the server is busy, or away): typing asks again in a while.
           st.wait_until = vim.uv.now() + 15000
-          if manual then vim.notify("LLeMbas: " .. msg, vim.log.levels.WARN) end
+          st.why = msg
+          if manual then say("no suggestion: " .. msg, true) end
         end
         return
       end
+      st.why = nil
       if manual and st.off then st.off, st.said = nil, false end
       if not r or r.cancelled or type(r.text) ~= "string" or r.text == "" then return end
       if vim.api.nvim_get_current_buf() ~= buf or not M._typing() then return end
       local now = vim.api.nvim_win_get_cursor(0)
       if now[1] - 1 ~= row or now[2] ~= col then return end
       show(buf, row, col, (r.text:gsub("\r\n", "\n")))
-    end)
+    end, 60000)
   end, not manual)
 end
 
@@ -279,7 +323,10 @@ function M.auto(on)
 end
 
 --- A model or token/instruction setting was chosen: ask again.
-function M.reset() st.off, st.said, st.last_warm, st.wait_until = nil, false, nil, nil end
+function M.reset() st.off, st.said, st.said_start, st.last_warm, st.wait_until, st.why = nil, false, false, nil, nil, nil end
+
+--- Why no suggestion came last time, or nil.
+function M.why() return st.why end
 
 local function typed()
   M.clear()

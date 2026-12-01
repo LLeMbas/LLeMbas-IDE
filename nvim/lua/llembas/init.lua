@@ -20,6 +20,86 @@ local function read_repo_version()
   return "1.0.0-beta.5"
 end
 
+--- The oldest LLeMbas CLI everything here works with (`_lembas/configure` on `serve --stdio`).
+M.MIN_CLI = "2.0.0-beta.16"
+--- How long the agent has to answer `initialize`.
+M.START_TIMEOUT_MS = 10000
+
+--- A progress object of the CLI (`phase` and its data) as the few words the panel shows, or nil.
+function M._progress_text(pr)
+  if type(pr) ~= "table" or type(pr.phase) ~= "string" then return nil end
+  local function one(v) return type(v) == "string" and v ~= "" and (v:gsub("%s+", " ")):sub(1, 80) or nil end
+  local text = (pr.phase:gsub("_", " "))
+  local more
+  if pr.phase == "running_tool" then more = one(pr.what) or one(pr.tool)
+  elseif pr.phase == "loading_model" or pr.phase == "waiting_for_model" then more = one(pr.model)
+  elseif pr.phase == "failed" or pr.phase == "stopped" then more = one(pr.reason)
+  elseif pr.phase == "retrying" then
+    more = one(pr.reason)
+    if tonumber(pr["in"]) then more = (more and (more .. ", ") or "") .. ("again in %d s"):format(math.max(0, math.floor(tonumber(pr["in"]) + 0.5))) end
+  elseif pr.phase == "queued" and tonumber(pr.ahead) then more = ("%d ahead"):format(pr.ahead)
+  elseif pr.phase == "waiting_for_subagents" and tonumber(pr.running) then more = ("%d running"):format(pr.running)
+  elseif pr.phase == "reading_prompt" and tonumber(pr.done) and tonumber(pr.total) and tonumber(pr.total) > 0 then
+    more = ("%d%%"):format(math.floor(100 * pr.done / pr.total))
+  end
+  return more and (text .. ": " .. more) or text
+end
+
+--- A version as numbers: `2.0.0-beta.10` is newer than `2.0.0-beta.9`, and `2.0.0` newer than both.
+local function version_key(v)
+  local core, pre = tostring(v or ""):gsub("%+.*$", ""):match("^v?([%d%.]+)%-?(.*)$")
+  if not core then return nil end
+  local key = {}
+  for n in core:gmatch("%d+") do key[#key + 1] = tonumber(n) end
+  while #key < 3 do key[#key + 1] = 0 end
+  -- A release is above its pre-releases; among those the name (alpha, beta, rc) then the number.
+  key[4] = pre == "" and 1 or 0
+  key[5] = pre:match("^%a+") or ""
+  key[6] = tonumber(pre:match("(%d+)%D*$")) or 0
+  return key
+end
+
+--- -1, 0 or 1 as version `a` is older than, the same as, or newer than `b`; nil when either is no version.
+function M.compare_versions(a, b)
+  local x, y = version_key(a), version_key(b)
+  if not x or not y then return nil end
+  for i = 1, 6 do
+    if x[i] ~= y[i] then return x[i] < y[i] and -1 or 1 end
+  end
+  return 0
+end
+
+-- The same failure in the same words as the VS Code extension says it (vscode/src/words.js).
+local WORDS = {
+  not_found = "The LLeMbas CLI was not found: `%s` is not a program this editor can start. Install the CLI, or set `cmd` in require(\"llembas\").setup({}) to its full path.",
+  cli_too_old = "LLeMbas CLI %s is older than this needs (%s or newer), so parts of it will not work. Update the CLI: lembas update",
+  no_answer = "The LLeMbas CLI did not answer within %d seconds.",
+  not_logged_in = "The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.",
+  signed_out = "The server no longer accepts this computer's sign-in. Run `lembas login <server>` in a terminal, then try again.",
+  -- These begin the sentence; what the CLI said follows.
+  unreachable = "The LLeMbas server cannot be reached",
+  timeout = "The LLeMbas server did not answer in time",
+  tls_untrusted = "The LLeMbas server's certificate is not trusted on this computer",
+  not_lembas = "That address is not a LLeMbas server",
+  server_too_old = "The LLeMbas server is older than this LLeMbas CLI needs; update the server",
+  client_too_old = "The LLeMbas server needs a newer LLeMbas CLI; update the CLI (lembas update)",
+  not_allowed = "The server does not allow that",
+  busy = "The server is busy; try again in a moment",
+}
+local WHOLE = { not_logged_in = true, signed_out = true }
+local SERVER_SAYS = { not_allowed = true, busy = true }
+
+--- The code of a failure, where the CLI gives one (`data.reason`, `data.code`, or `code` of a turn's error).
+local function code_of(err)
+  if type(err) ~= "table" then return nil end
+  local d = type(err.data) == "table" and err.data or {}
+  local code = (type(d.reason) == "string" and d.reason) or (type(d.code) == "string" and d.code) or (type(err.code) == "string" and err.code) or nil
+  if code then return code end
+  -- `session/new` refuses a computer that is not signed in with a sentence and no code.
+  if tostring(err.message or ""):lower():find("not logged in", 1, true) then return "not_logged_in" end
+  return nil
+end
+
 M.config = {
   cmd = { "lembas", "serve", "--stdio" }, -- the agent
   position = "right",                     -- "right" | "left" | "bottom" | "float"
@@ -47,7 +127,32 @@ local S = {
   conn = nil, session = nil, starting = nil, connecting = nil, ready = false, caps = {}, busy = false,
   modes = {}, mode = nil, model = nil, title = nil, progress = nil, usage = nil, team = nil, commands = {},
   attached = nil, attached_label = nil, last_buf = nil, said = nil, shown = nil,
+  cwd = nil, cli = nil, last_stderr = nil,
 }
+
+--- Whether an error of the agent's says that the CLI is not signed in to a server.
+local function not_signed_in(err)
+  local code = code_of(err)
+  return code == "not_logged_in" or code == "signed_out"
+end
+
+--- A failure in words for the person: a known code in its fixed words, with what the CLI said
+--- where that adds something; anything else as the CLI said it.
+local function words(err)
+  local said = vim.trim(tostring(type(err) == "table" and err.message or err or ""):gsub("%s+", " "))
+  local code = code_of(err)
+  local fixed = code and WORDS[code]
+  if not fixed or code == "not_found" or code == "cli_too_old" or code == "no_answer" then return said ~= "" and said or "it failed" end
+  if WHOLE[code] then
+    -- An agent started before the sign-in is not asked to notice it: the next use starts a new one.
+    if S.conn then vim.schedule(function() M.restart(true, true) end) end
+    return fixed
+  end
+  if said == "" then return fixed .. "." end
+  -- A refusal the server put in words of its own is said in those.
+  if SERVER_SAYS[code] then return said end
+  return fixed .. ": " .. said
+end
 
 local function note(text, level)
   chat.newline()
@@ -92,6 +197,11 @@ local function status()
   if S.usage and ((S.usage.input or 0) > 0 or (S.usage.output or 0) > 0) then
     top[#top + 1] = ("↑%s ↓%s"):format(ui.format_tokens(S.usage.input), ui.format_tokens(S.usage.output))
   end
+  local working = 0
+  for _, a in ipairs((type(S.team) == "table" and S.team.agents) or {}) do
+    if type(a) == "table" and a.state ~= "done" and a.state ~= "stopped" then working = working + 1 end
+  end
+  if working > 0 then top[#top + 1] = ("%d subagent%s"):format(working, working == 1 and "" or "s") end
   if S.busy then
     top[#top + 1] = (S.progress and S.progress ~= "" and ("◐ " .. S.progress) or "◐ working")
   end
@@ -224,8 +334,10 @@ local function on_permission(p, reply)
     prompt = prompt:gsub("[\r\n]+", " "):sub(1, 400),
     format_item = function(o) return o.name or o.optionId end,
   }, function(choice)
-    pending_cards[call_id] = nil
     if preview then preview() end
+    -- Taken down meanwhile (answered elsewhere, or no longer waited for): there is nobody to tell.
+    if not pending_cards[call_id] then return end
+    pending_cards[call_id] = nil
     if not choice then
       chat.line(line_id, "- ✗ " .. (call.title or "a tool") .. " (not answered: denied)", "LLeMbasToolFail")
       return reply({ outcome = { outcome = "cancelled" } })
@@ -246,12 +358,14 @@ local function on_question(p, reply)
   local answers = {}
   local summaries = {}
   local function done_all()
+    if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
     local summary = table.concat(summaries, " · ")
     chat.line(id, "- ✓ answered question" .. (summary ~= "" and (": " .. summary) or ""), "LLeMbasToolDone")
     return reply({ outcome = "answered", answers = answers })
   end
   local function dismiss_all()
+    if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
     chat.line(id, "- ✗ question dismissed", "LLeMbasToolDenied")
     return reply({ outcome = "dismissed" })
@@ -302,7 +416,8 @@ local function on_question(p, reply)
           end
           if choice._custom then
             return vim.ui.input({ prompt = (q.question or "Answer") .. ": " }, function(text)
-              if not text or not text:match("%S") then return dismiss_all() end
+              if not text then return dismiss_all() end
+              if not text:match("%S") then answers[i] = { kind = "skipped" }; return ask_idx(i + 1) end
               answers[i] = { kind = "custom", text = vim.trim(text) }
               summaries[#summaries + 1] = vim.trim(text)
               ask_idx(i + 1)
@@ -337,7 +452,8 @@ local function on_question(p, reply)
         end
         if choice._custom then
           vim.ui.input({ prompt = (q.question or "Answer") .. ": " }, function(text)
-            if not text or not text:match("%S") then return dismiss_all() end
+            if not text then return dismiss_all() end
+            if not text:match("%S") then answers[i] = { kind = "skipped" }; return ask_idx(i + 1) end
             answers[i] = { kind = "custom", text = vim.trim(text) }
             summaries[#summaries + 1] = vim.trim(text)
             ask_idx(i + 1)
@@ -383,6 +499,7 @@ local function on_plan(p, reply)
     prompt = "LLeMbas plan: " .. title,
     format_item = function(a) return a.label end,
   }, function(choice)
+    if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
     if not choice or choice.id == "dismiss" then
       chat.line(id, "- ✗ plan dismissed", "LLeMbasToolDenied")
@@ -407,21 +524,53 @@ local function on_plan(p, reply)
   end)
 end
 
-local function stopped(code, stderr)
-  local was = S.session ~= nil or S.starting ~= nil
+local function last_line_of(text)
+  local last = ""
+  for line in (text or ""):gmatch("[^\r\n]+") do if line:match("%S") then last = line end end
+  return last
+end
+
+--- The agent in use is gone: everything that belonged to it is let go, and the next request starts
+--- a new one. `:LLeMbasLog` shows what it wrote before it went.
+local function stopped(code, stderr, signal)
+  local was = S.session ~= nil or S.starting ~= nil or S.busy
   local waiting = S.starting
   local connecting = S.connecting
   S.conn, S.session, S.starting, S.connecting, S.ready, S.busy = nil, nil, nil, nil, false, false
-  S.progress, S.team = nil, nil
+  S.progress, S.team, S.caps, S.cli = nil, nil, {}, nil
+  S.last_stderr = stderr
+  for _, card in pairs(pending_cards) do
+    chat.line(card.line_id, "- ⊘ " .. card.title .. " (the agent stopped before this was answered)", "LLeMbasNote")
+  end
   pending_cards = {}
+  tools = {}
   for _, cb in ipairs(connecting or {}) do cb(false) end
   if was then
-    local last = ""
-    for line in (stderr or ""):gmatch("[^\r\n]+") do if line:match("%S") then last = line end end
-    note(("The agent stopped (exit %s)%s"):format(tostring(code), last ~= "" and (": " .. last) or "."), "error")
+    local last = last_line_of(stderr)
+    local how = (signal and signal ~= 0) and ("signal " .. tostring(signal)) or ("exit " .. tostring(code))
+    note(("The agent stopped (%s)%s"):format(how, last ~= "" and (": " .. last) or "."), "error")
+    note("The next message starts it again. :LLeMbasLog shows what it wrote.")
   end
   for _, cb in ipairs(waiting or {}) do cb(false) end
   status()
+end
+
+--- The command that starts the agent: as set; a bare `lembas` that is not on this editor's PATH is
+--- looked for where the CLI's installer puts it. Returns the command, or nil and why.
+local function agent_command()
+  local cmd = vim.list_slice(M.config.cmd)
+  local exe = cmd[1]
+  if type(exe) ~= "string" or exe == "" then return nil, WORDS.not_found:format(tostring(exe)) end
+  if vim.fn.executable(exe) == 1 then return cmd end
+  if exe == "lembas" then
+    local home = vim.uv.os_homedir()
+    local at = home and (home .. "/.local/bin/lembas")
+    if at and vim.fn.executable(at) == 1 then
+      cmd[1] = at
+      return cmd
+    end
+  end
+  return nil, WORDS.not_found:format(exe)
 end
 
 --- Have a running agent that has answered `initialize`, then call `cb(true)`; `cb(false)` when not.
@@ -436,7 +585,14 @@ local function connect(cb, quiet)
     for _, f in ipairs(waiting) do f(ok) end
   end
   local me = {}
-  local conn, err = rpc.start(M.config.cmd, {
+  local cmd, why = agent_command()
+  if not cmd then
+    S.start_error = why
+    if not quiet then note(why, "error") end
+    return done(false)
+  end
+  local cwd = vim.fn.getcwd()
+  local conn, err = rpc.start(cmd, {
     notify = function(method, params)
       if method == "session/update" and params.sessionId == S.session then on_update(params.update or {})
       elseif method == "_lembas/edit/delta" then require("llembas.diff").delta(params)
@@ -453,12 +609,20 @@ local function connect(cb, quiet)
         elseif ev.type == "mode" and type(ev.mode) == "string" then S.mode = ev.mode; status()
         elseif ev.type == "title" and type(ev.title) == "string" then S.title = ev.title; status()
         elseif ev.type == "phase" then
-          local pr = ev.progress
-          S.progress = (pr and type(pr.phase) == "string") and (pr.phase:gsub("_", " ") .. (pr.detail and (": " .. pr.detail) or "")) or nil
+          -- The main agent's phase; a subagent's (`agent`) is the tree's to show.
+          if ev.agent == nil then
+            S.progress = M._progress_text(ev.progress)
+            status()
+          end
+        elseif ev.type == "error" and type(ev.message) == "string" and ev.message:match("%S") then
+          -- A turn that failed ends as any other does (`end_turn`): this is where it says why.
+          S.failed = true
+          note("The turn failed: " .. words({ message = ev.message, code = ev.code }), "error")
+          S.busy, S.progress = false, nil
           status()
-        elseif ev.type == "usage" then
-          local inp = tonumber(ev.input_tokens or ev.input or ev.tokens_in) or 0
-          local outp = tonumber(ev.output_tokens or ev.output or ev.tokens_out) or 0
+        elseif ev.type == "usage" and type(ev.usage) == "table" and not ev.child then
+          local inp = tonumber(ev.usage.input) or 0
+          local outp = tonumber(ev.usage.output) or 0
           if inp > 0 or outp > 0 then
             S.usage = { input = ((S.usage and S.usage.input) or 0) + inp, output = ((S.usage and S.usage.output) or 0) + outp }
             status()
@@ -489,38 +653,52 @@ local function connect(cb, quiet)
       reply(nil, { code = -32601, message = "Method not found: " .. method })
     end,
     -- Only the agent in use: one that was replaced (a new session) ends later and must not undo its successor.
-    exit = function(code, stderr) if S.conn == me.conn then stopped(code, stderr) end end,
-  }, { cwd = vim.fn.getcwd() })
+    exit = function(code, stderr, signal)
+      if S.conn == me.conn then stopped(code, stderr, signal) else S.last_stderr = S.last_stderr or stderr end
+    end,
+  }, { cwd = cwd })
   if not conn then
-    if not quiet then note(("Could not start %s: %s"):format(M.config.cmd[1], err), "error") end
-    S.start_error = ("could not start %s: %s"):format(M.config.cmd[1], err)
+    S.start_error = WORDS.not_found:format(tostring(cmd[1])) .. " (" .. tostring(err):gsub("%s+", " "):sub(1, 200) .. ")"
+    if not quiet then note(S.start_error, "error") end
     return done(false)
   end
   me.conn = conn
-  S.conn, S.ready, S.start_error = conn, false, nil
+  S.conn, S.ready, S.start_error, S.cwd = conn, false, nil, cwd
   conn:request("initialize", {
     protocolVersion = 1,
+    -- `protocol = 3`: LLeMbas CLI 2.0's own (question and plan cards come with 2 or later).
     clientCapabilities = { fs = { readTextFile = true, writeTextFile = true },
-      _meta = { lembas = { protocol = 2, editor = true, show = true, media = true } } },
-    clientInfo = { name = "llembas.nvim", version = M.version },
+      _meta = { lembas = { protocol = 3, editor = true, show = true, media = true } } },
+    clientInfo = { name = "llembas-nvim", version = M.version },
   }, function(e1, r)
     if S.conn ~= conn then return done(false) end
     if e1 then
-      if not quiet then note("The agent refused to start: " .. tostring(e1.message), "error") end
+      local last = last_line_of(conn:stderr())
+      S.start_error = e1.timeout and WORDS.no_answer:format(math.floor(M.START_TIMEOUT_MS / 1000 + 0.5))
+        or ("The agent refused to start: " .. tostring(e1.message) .. ".")
+      if last ~= "" then S.start_error = S.start_error .. " Its last words: " .. last end
+      if not quiet then note(S.start_error, "error") end
       S.conn = nil
+      S.last_stderr = conn:stderr()
       conn:stop()
       return done(false)
     end
     S.ready = true
     S.caps = {}
     for _, c in ipairs((((r or {})._meta or {}).lembas or {}).capabilities or {}) do S.caps[c] = true end
+    S.cli = type((r or {}).agentInfo) == "table" and r.agentInfo.version or nil
+    -- An older CLI is said once per agent, in the chat when it is open and as a message otherwise.
+    if S.cli and M.compare_versions(S.cli, M.MIN_CLI) == -1 then
+      local text = WORDS.cli_too_old:format(S.cli, M.MIN_CLI)
+      if chat.is_open() then note(text, "warn") else vim.notify("LLeMbas: " .. text, vim.log.levels.WARN) end
+    end
     require("llembas.complete").warm(S.last_buf)
     done(true)
-  end)
+  end, M.START_TIMEOUT_MS)
 end
 
 --- Have a running agent and an open session, then call `cb(true)`; `cb(false)` when that failed.
-local function ensure(cb)
+local function ensure(cb, again)
   if S.session then return cb(true) end
   if S.starting then S.starting[#S.starting + 1] = cb; return end
   S.starting = { cb }
@@ -535,10 +713,22 @@ local function ensure(cb)
     local meta = {}
     if M.config.mode then meta.mode = M.config.mode end
     if M.config.model then meta.model = M.config.model end
-    conn:request("session/new", { cwd = vim.fn.getcwd(), mcpServers = {}, _meta = meta }, function(e2, r)
+    conn:request("session/new", { cwd = S.cwd or vim.fn.getcwd(), mcpServers = {}, _meta = meta }, function(e2, r)
       if S.conn ~= conn then return finish(false) end
-      if e2 then
-        note("No session: " .. tostring(e2.message), "error")
+      if e2 or type(r) ~= "table" or type(r.sessionId) ~= "string" then
+        if not_signed_in(e2) and not again then
+          -- This agent may have started before the person signed in: a new one is asked once
+          -- before anything is said.
+          local waiting, busy = S.starting or {}, S.busy
+          S.starting = nil
+          M.restart(true, true)
+          S.busy = busy
+          return ensure(function(ok) for _, f in ipairs(waiting) do f(ok) end end, true)
+        elseif not_signed_in(e2) then
+          note(words(e2), "error")
+        else
+          note("No session: " .. words(e2 or "the agent answered without one"), "error")
+        end
         return finish(false)
       end
       S.session = r.sessionId
@@ -546,9 +736,11 @@ local function ensure(cb)
       local lm = (r._meta or {}).lembas or {}
       S.mode = (r.modes and r.modes.currentModeId) or lm.mode
       S.model = lm.model
+      -- A session means the sign-in works: suggestions that were refused for want of one are asked again.
+      require("llembas.complete").reset()
       status()
       finish(true)
-    end)
+    end, 60000)
   end)
 end
 
@@ -559,18 +751,32 @@ local function send(blocks, shown, meta)
   S.said = "you"
   S.busy = true
   S.progress = nil
+  S.failed = false
   status()
   ensure(function(ok)
     if not ok then S.busy = false; status(); return end
     S.conn:request("session/prompt", { sessionId = S.session, prompt = blocks, _meta = meta }, function(err, r)
       S.busy = false
       S.progress = nil
-      if err then note("The turn failed: " .. tostring(err.message), "error")
+      if err then
+        -- An agent that stopped has said so itself; anything else is the turn's own failure.
+        if S.conn then note("The turn failed: " .. words(err), "error") end
       else
         local lm = (r and r._meta and r._meta.lembas) or {}
+        -- The failure as the answer carries it, unless the event has said it already.
+        if type(lm.error) == "table" and type(lm.error.message) == "string" and not S.failed then
+          note("The turn failed: " .. words(lm.error), "error")
+        end
         if type(lm.message) == "string" and lm.message ~= "" then note(lm.message) end
         if type(lm.summary) == "string" and lm.summary ~= "" then note("Compacted: " .. lm.summary) end
-        if r and r.stopReason and r.stopReason ~= "end_turn" then note("The turn ended: " .. r.stopReason) end
+        if r and r.stopReason == "cancelled" then note("Stopped.")
+        elseif r and type(r.stopReason) == "string" and r.stopReason ~= "end_turn" then
+          note("The turn ended: " .. r.stopReason:gsub("_", " ") .. ".")
+        end
+        -- Messages sent while it worked that the turn ended before taking in: said, so they are not lost.
+        if type(lm.unsent) == "table" and #lm.unsent > 0 then
+          note("Not taken in before the turn ended (send again): " .. table.concat(lm.unsent, " | "), "warn")
+        end
       end
       chat.newline()
       reload_files()
@@ -594,8 +800,8 @@ local function send_typed(text)
       chat.section("You (while working)", "LLeMbasUserHeader")
       chat.append(text .. "\n")
       S.conn:request("_lembas/steer", { sessionId = S.session, text = text }, function(err)
-        if err then note("Steer failed: " .. tostring(err.message), "error") end
-      end)
+        if err then note("Not sent to the running turn: " .. words(err), "error") end
+      end, 15000)
       return true
     end
     vim.notify("LLeMbas is still working on the last message (:LLeMbasStop stops it)", vim.log.levels.WARN)
@@ -725,6 +931,40 @@ function M.stop()
   if S.conn and S.session and S.busy then S.conn:notify("session/cancel", { sessionId = S.session }) end
 end
 
+--- Stop the agent; the next message, suggestion or rewrite starts it again. The transcript stays.
+function M.restart(quiet, keep_completion)
+  local conn = S.conn
+  if not conn then
+    if not quiet then vim.notify("LLeMbas: the agent is not running; it starts when it is needed", vim.log.levels.INFO) end
+    return
+  end
+  S.last_stderr = conn:stderr()
+  S.conn, S.session, S.starting, S.connecting, S.ready, S.busy = nil, nil, nil, nil, false, false
+  S.progress, S.team, S.caps, S.cli = nil, nil, {}, nil
+  for _, card in pairs(pending_cards) do
+    chat.line(card.line_id, "- ⊘ " .. card.title .. " (the agent was stopped before this was answered)", "LLeMbasNote")
+  end
+  pending_cards = {}
+  tools = {}
+  conn:stop()
+  if not keep_completion then require("llembas.complete").reset() end
+  if not quiet then note("The agent was stopped. The next message starts a new session.") end
+  status()
+end
+
+--- What the agent wrote on stderr (the running one's, else the last one's), in a window.
+function M.log()
+  local text = (S.conn and S.conn:stderr()) or S.last_stderr or ""
+  local lines = vim.split(text, "\n", { plain = true })
+  while #lines > 0 and lines[#lines] == "" do table.remove(lines) end
+  if #lines == 0 then lines = { "(the agent has written nothing)" } end
+  if #lines > 400 then lines = vim.list_slice(lines, #lines - 399) end
+  table.insert(lines, 1, S.conn and ("The LLeMbas CLI " .. (S.cli or "") .. " is running; this is what it wrote on stderr:")
+    or "The LLeMbas CLI is not running; this is what the last one wrote on stderr:")
+  table.insert(lines, 2, "")
+  ui.float("LLeMbas Log", lines, { border = M.config.border })
+end
+
 --- A new session; the old one stays in the CLI's store.
 function M.new(force)
   if S.busy and not force then
@@ -732,12 +972,14 @@ function M.new(force)
   end
   S.busy = false
   local conn = S.conn
+  if conn then S.last_stderr = conn:stderr() end
   S.conn, S.session, S.starting, S.connecting, S.ready, S.said = nil, nil, nil, nil, false, nil
-  S.title, S.progress, S.usage, S.team, S.commands = nil, nil, nil, nil, {}
+  S.title, S.progress, S.usage, S.team, S.commands, S.caps, S.cli = nil, nil, nil, nil, {}, {}, nil
   S.attached, S.attached_label, S.shown = nil, nil, nil
   tools = {}
   pending_cards = {}
   if conn then conn:stop() end
+  require("llembas.complete").reset()
   chat.clear()
   M.open()
 end
@@ -746,10 +988,10 @@ function M.compact()
   if S.busy then return vim.notify("LLeMbas is working; wait for the turn to finish", vim.log.levels.WARN) end
   if not S.session or not S.conn then return vim.notify("LLeMbas: no active session to compact", vim.log.levels.INFO) end
   S.conn:request("_lembas/session/compact", { sessionId = S.session }, function(err, r)
-    if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+    if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
     local summary = r and type(r.summary) == "string" and r.summary or ""
     note(summary ~= "" and ("Session compacted: " .. summary) or "Session compacted.")
-  end)
+  end, 600000)
 end
 
 function M.mode(id)
@@ -757,10 +999,10 @@ function M.mode(id)
     if not ok then return end
     local function set(mode)
       S.conn:request("session/set_mode", { sessionId = S.session, modeId = mode }, function(err)
-        if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+        if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         S.mode = mode
         status()
-      end)
+      end, 15000)
     end
     if id and id ~= "" then return set(id) end
     vim.ui.select(S.modes, { prompt = "LLeMbas mode", format_item = function(m) return m.name or m.id end },
@@ -770,7 +1012,13 @@ end
 
 --- Search the project file index (`_lembas/files/search`) and either open a file or insert `@path` into chat.
 function M.files(query, open_directly)
-  ensure(function(ok)
+  if not query or not query:match("%S") then
+    -- The index answers a name, or part of one: with nothing typed it has only the files used lately.
+    return vim.ui.input({ prompt = open_directly and "Open file (part of its name): " or "Attach file (part of its name): " }, function(text)
+      if text and text:match("%S") then M.files(vim.trim(text), open_directly) end
+    end)
+  end
+  connect(function(ok)
     if not ok then return end
     local function pick_from(raw_list)
       local list = {}
@@ -785,7 +1033,7 @@ function M.files(query, open_directly)
       }, function(entry)
         if not entry then return end
         if open_directly then
-          local full = entry.path:match("^/") and entry.path or (vim.fn.getcwd() .. "/" .. entry.path)
+          local full = entry.path:match("^/") and entry.path or ((S.cwd or vim.fn.getcwd()) .. "/" .. entry.path)
           local target
           for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
             if vim.bo[vim.api.nvim_win_get_buf(w)].buftype == "" then target = w break end
@@ -800,10 +1048,13 @@ function M.files(query, open_directly)
       end)
     end
     if S.caps.files then
-      S.conn:request("_lembas/files/search", { sessionId = S.session, query = query or "", limit = 50 }, function(err, r)
-        if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+      -- No session is needed (and none is opened) to look for a file: the folder is enough.
+      local params = { query = query, limit = 50 }
+      if S.session then params.sessionId = S.session else params.cwd = S.cwd or vim.fn.getcwd() end
+      S.conn:request("_lembas/files/search", params, function(err, r)
+        if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         pick_from(r and r.files or {})
-      end)
+      end, 30000)
     else
       local found = vim.fn.glob("**/*", false, true)
       local out = {}
@@ -821,7 +1072,7 @@ end
 
 --- Pick a session slash command (`/compact`, `/review`, skills, etc.) and insert it into the prompt.
 function M.commands()
-  ensure(function(ok)
+  connect(function(ok)
     if not ok then return end
     local function pick_cmd(list)
       if not list or #list == 0 then return vim.notify("LLeMbas: no slash commands available", vim.log.levels.INFO) end
@@ -840,25 +1091,63 @@ function M.commands()
     end
     if #S.commands > 0 then return pick_cmd(S.commands) end
     if S.caps.commands then
-      S.conn:request("_lembas/commands", { sessionId = S.session }, function(err, r)
-        if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+      local params = {}
+      if S.session then params.sessionId = S.session else params.cwd = S.cwd or vim.fn.getcwd() end
+      S.conn:request("_lembas/commands", params, function(err, r)
+        if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         local out = {}
         for _, c in ipairs((r and r.commands) or {}) do
           if type(c) == "table" and type(c.name) == "string" then
             out[#out + 1] = {
               name = c.name,
               description = type(c.description) == "string" and c.description or "",
-              kind = (c._meta and c._meta.lembas and type(c._meta.lembas.kind) == "string") and c._meta.lembas.kind or (c.source or ""),
+              kind = (c._meta and c._meta.lembas and type(c._meta.lembas.kind) == "string") and c._meta.lembas.kind or "",
             }
           end
         end
         S.commands = out
         pick_cmd(out)
-      end)
+      end, 30000)
     else
       vim.notify("LLeMbas: this CLI does not list slash commands", vim.log.levels.INFO)
     end
   end)
+end
+
+--- A stored session's turns, drawn as the transcript (`_lembas/sessions/resume`): what was typed,
+--- what the harness started by itself, and what the model thought, ran and said in answer.
+local function replay(turns)
+  for _, turn in ipairs(turns or {}) do
+    if type(turn) == "table" and turn.role == "user" then
+      local text = type(turn.text) == "string" and turn.text or ""
+      local names = {}
+      for _, a in ipairs(type(turn.attachments) == "table" and turn.attachments or {}) do
+        if type(a) == "table" and type(a.name) == "string" then names[#names + 1] = a.name end
+      end
+      if text ~= "" or #names > 0 then
+        chat.section(turn.machine and "Harness" or "You", "LLeMbasUserHeader")
+        chat.append((#names > 0 and ("[" .. table.concat(names, ", ") .. "]\n") or "") .. text .. "\n")
+      end
+    elseif type(turn) == "table" and turn.role == "assistant" then
+      if M.config.show_thoughts and type(turn.reasoning) == "string" and turn.reasoning ~= "" then
+        chat.section("Thinking", "LLeMbasThoughtHeader")
+        chat.append(turn.reasoning .. "\n", "LLeMbasThought")
+      end
+      for _, t in ipairs(type(turn.tools) == "table" and turn.tools or {}) do
+        if type(t) == "table" then
+          local tid = tostring(t.id or "")
+          local entry = { id = tid, title = type(t.name) == "string" and t.name or "tool", status = t.isError and "failed" or "completed",
+            output = type(t.output) == "string" and t.output or nil }
+          tools[tid] = entry
+          chat.line("tool:" .. tid, render_tool_line(entry), tool_hl(entry), entry.output)
+        end
+      end
+      if type(turn.text) == "string" and turn.text ~= "" then
+        chat.section("LLeMbas", "LLeMbasAgentHeader")
+        chat.append(turn.text .. "\n")
+      end
+    end
+  end
 end
 
 --- List previous sessions in this project and resume one with its history (`_lembas/sessions/list` & `resume`).
@@ -866,72 +1155,46 @@ function M.sessions()
   if S.busy then return vim.notify("LLeMbas is working; stop it first (:LLeMbasStop)", vim.log.levels.WARN) end
   connect(function(ok)
     if not ok then return end
-    S.conn:request("_lembas/sessions/list", { cwd = vim.fn.getcwd(), limit = 40 }, function(err, r)
-      if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+    if not S.caps.sessions then return vim.notify("LLeMbas: this LLeMbas CLI cannot list its sessions here yet. Update the CLI.", vim.log.levels.WARN) end
+    local conn = S.conn
+    conn:request("_lembas/sessions/list", { cwd = S.cwd or vim.fn.getcwd(), limit = 40 }, function(err, r)
+      if err then
+        if err.code == -32601 then return vim.notify("LLeMbas: this LLeMbas CLI cannot list its sessions here yet. Update the CLI.", vim.log.levels.WARN) end
+        return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR)
+      end
       local list = (r and r.sessions) or {}
-      if #list == 0 then return vim.notify("LLeMbas: no previous sessions in this directory", vim.log.levels.INFO) end
+      if #list == 0 then return vim.notify("LLeMbas: no previous sessions in this folder", vim.log.levels.INFO) end
       vim.ui.select(list, {
         prompt = "LLeMbas resume session",
-        format_item = function(s) return (s.title or s.id) .. (s.model and ("  (" .. s.model .. ")") or "") end,
+        format_item = function(s)
+          local when = tonumber(s.updated) and os.date("%Y-%m-%d %H:%M", math.floor(tonumber(s.updated) / 1000)) or nil
+          return tostring(s.title or s.id) .. (s.model and ("  (" .. tostring(s.model) .. ")") or "") .. (when and ("  " .. when) or "")
+        end,
       }, function(chosen)
-        if not chosen then return end
-        S.conn:request("_lembas/sessions/resume", { sessionId = chosen.id }, function(e2, res)
-          if e2 then return vim.notify("LLeMbas: " .. tostring(e2.message), vim.log.levels.ERROR) end
+        if not chosen or S.conn ~= conn then return end
+        conn:request("_lembas/sessions/resume", { sessionId = chosen.id }, function(e2, res)
+          if S.conn ~= conn then return end
+          if e2 or type(res) ~= "table" or type(res.sessionId) ~= "string" then
+            return vim.notify("LLeMbas: " .. words(e2 or "the agent answered without a session"), vim.log.levels.ERROR)
+          end
           S.session = res.sessionId
-          S.title = type(res.title) == "string" and res.title or chosen.title
+          S.title = (type(res.title) == "string" and res.title ~= "") and res.title or chosen.title
           S.modes = (res.modes and res.modes.availableModes) or S.modes
           local lm = (res._meta or {}).lembas or {}
           S.mode = (res.modes and res.modes.currentModeId) or lm.mode or S.mode
           S.model = lm.model or S.model
+          if type(res.cwd) == "string" and res.cwd ~= "" then S.cwd = res.cwd end
           S.progress, S.usage, S.team = nil, nil, nil
           tools = {}
           pending_cards = {}
           chat.clear()
           M.open(false)
-          for _, turn in ipairs(res.turns or {}) do
-            if type(turn) == "table" then
-              if turn.role == "user" then
-                local u_text = type(turn.text) == "string" and turn.text or ""
-                if u_text ~= "" then
-                  chat.section(turn.machine and "Harness" or "You", "LLeMbasUserHeader")
-                  chat.append(u_text .. "\n")
-                end
-              elseif turn.role == "assistant" then
-                if M.config.show_thoughts and type(turn.reasoning) == "string" and turn.reasoning ~= "" then
-                  chat.section("Thinking", "LLeMbasThoughtHeader")
-                  chat.append(turn.reasoning .. "\n", "LLeMbasThought")
-                end
-                for _, t in ipairs(turn.tools or {}) do
-                  local tid = tostring(t.id or ("h" .. tostring(#tools + 1)))
-                  local entry = { id = tid, title = t.title or t.name or "tool", status = t.isError and "failed" or "completed", output = type(t.output) == "string" and t.output or nil }
-                  tools[tid] = entry
-                  chat.line("hist:" .. tid, render_tool_line(entry), tool_hl(entry), entry.output)
-                end
-                if type(turn.text) == "string" and turn.text ~= "" then
-                  chat.section("LLeMbas", "LLeMbasAgentHeader")
-                  chat.append(turn.text .. "\n")
-                end
-              else
-                -- Legacy combined shape fallback
-                if type(turn.user) == "string" and turn.user ~= "" then
-                  chat.section("You", "LLeMbasUserHeader")
-                  chat.append(turn.user .. "\n")
-                end
-                for _, t in ipairs(turn.tools or {}) do
-                  chat.line("hist:" .. tostring(t.id or ""), ("- %s %s"):format(t.isError and "✗" or "✓", t.title or t.name or "tool"), t.isError and "LLeMbasToolFail" or "LLeMbasToolDone")
-                end
-                if type(turn.assistant) == "string" and turn.assistant ~= "" then
-                  chat.section("LLeMbas", "LLeMbasAgentHeader")
-                  chat.append(turn.assistant .. "\n")
-                end
-              end
-            end
-          end
+          replay(res.turns)
           S.said = nil
           status()
-        end)
+        end, 60000)
       end)
-    end)
+    end, 30000)
   end)
 end
 
@@ -967,9 +1230,9 @@ local function settings(set, cb)
     if not ok then return end
     if not S.caps.editor then return vim.notify("LLeMbas: this LLeMbas CLI has no editor settings yet", vim.log.levels.WARN) end
     S.conn:request("_lembas/editor/settings", set and { set = set } or vim.empty_dict(), function(err, r)
-      if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+      if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
       cb(r or {})
-    end)
+    end, 30000)
   end)
 end
 
@@ -978,15 +1241,16 @@ local function pick(which, cb)
     if not ok then return end
     if not S.caps.editor then return vim.notify("LLeMbas: this LLeMbas CLI does not list models yet", vim.log.levels.WARN) end
     S.conn:request("_lembas/models", vim.empty_dict(), function(err, r)
-      if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+      if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
       local items = {}
       for _, m in ipairs((r or {}).models or {}) do
-        if vim.tbl_contains(m["for"] or { "main" }, which) then items[#items + 1] = m end
+        if type(m) == "table" and type(m.id) == "string" and vim.tbl_contains(m["for"] or { "main" }, which) then items[#items + 1] = m end
       end
+      if #items == 0 then return vim.notify("LLeMbas: your server offers no model for that", vim.log.levels.WARN) end
       vim.ui.select(items, { prompt = "LLeMbas " .. which .. " model",
         format_item = function(m) return m.name and m.name ~= m.id and (m.name .. "  (" .. m.id .. ")") or m.id end },
         function(m) if m then cb(m.id) end end)
-    end)
+    end, 30000)
   end)
 end
 
@@ -995,10 +1259,10 @@ function M.model(name)
     ensure(function(ok)
       if not ok then return end
       S.conn:request("_lembas/configure", { sessionId = S.session, model = id }, function(err, r)
-        if err then return vim.notify("LLeMbas: " .. tostring(err.message), vim.log.levels.ERROR) end
+        if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         S.model = (r and r.model) or id
         status()
-      end)
+      end, 30000)
     end)
   end
   if name and name ~= "" then return set(name) end
@@ -1006,48 +1270,77 @@ function M.model(name)
   vim.notify("LLeMbas: model " .. (S.model or "not known yet"), vim.log.levels.INFO)
 end
 
---- The agent shows a file (the `show` tool). The agent runs on this machine, so the file is opened
---- from where it is: text in the window you edit in, anything else named in the chat and opened by
---- the system's own viewer on request. Nothing here is rendered or run.
-function M._show(p, reply)
-  local path = p.uri and vim.uri_to_fname(p.uri) or p.path
-  local target
+local function editing_win()
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.bo[vim.api.nvim_win_get_buf(w)].buftype == "" then target = w break end
+    if vim.bo[vim.api.nvim_win_get_buf(w)].buftype == "" then return w end
   end
-  if type(path) == "string" and path ~= "" then
-    if not path:match("^/") then path = vim.fn.getcwd() .. "/" .. path end
+end
+
+--- The file on this machine whose content is exactly `text`: `rel` under the session's folder or
+--- one of the folders above it (the agent names a file from its project's root, which may be
+--- above where the session works). Nil when there is none: the file changed, or is elsewhere.
+local function file_with_text(rel, text)
+  if type(rel) ~= "string" or rel == "" or rel:match("^/") or rel:find("..", 1, true) then return nil end
+  local dir = S.cwd or vim.fn.getcwd()
+  for _ = 1, 12 do
+    local path = dir .. "/" .. rel
+    local f = io.open(path, "rb")
+    if f then
+      local same = f:read("*a") == text
+      f:close()
+      if same then return path end
+    end
+    local up = vim.fs.dirname(dir)
+    if not up or up == dir then break end
+    dir = up
   end
-  if (not path or path == "" or vim.fn.filereadable(path) == 0) and type(p.text) == "string" then
-    local b = vim.api.nvim_create_buf(false, true)
-    vim.bo[b].buftype = "nofile"
-    vim.bo[b].bufhidden = "wipe"
-    vim.bo[b].swapfile = false
-    vim.bo[b].modeline = false
-    vim.api.nvim_buf_set_lines(b, 0, -1, false, vim.split(p.text, "\n", { plain = true }))
-    if type(p.language) == "string" and p.language ~= "" then pcall(function() vim.bo[b].filetype = p.language end) end
-    vim.bo[b].modifiable = false
-    if target then vim.api.nvim_win_set_buf(target, b) end
-    chat.line("show:" .. tostring(p.toolCallId), "- shown: " .. tostring(p.path or "text"), "LLeMbasNote")
+end
+
+--- The agent shows a file (the `show` tool, `_lembas/show`). Nothing here is rendered or run.
+--- Text arrives with its content: it is opened as the file itself when the file on this machine
+--- holds exactly that text, and otherwise as the text that was sent, in a buffer of its own that
+--- cannot be written. A file that is not text arrives as a place on this machine: it is named in
+--- the chat, and `:LLeMbasOpen` hands it to the system's viewer.
+function M._show(p, reply)
+  if p.sessionId ~= S.session then return reply({ shown = false, reason = "This is not the session the editor shows." }) end
+  local id = "show:" .. tostring(p.toolCallId)
+  local name = type(p.path) == "string" and p.path:gsub("[\r\n]+", " ") or "a file"
+  local line = tonumber(p.line)
+  if type(p.text) == "string" then
+    local target = editing_win()
+    if not target then return reply({ shown = false, reason = "The editor has no window to show it in." }) end
+    local path = file_with_text(p.path, p.text)
+    if path then
+      vim.api.nvim_win_call(target, function()
+        pcall(vim.cmd, "keepalt edit " .. vim.fn.fnameescape(path))
+        if line then pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 }) end
+      end)
+      S.shown = path
+    else
+      local b = vim.api.nvim_create_buf(false, true)
+      vim.bo[b].buftype, vim.bo[b].bufhidden, vim.bo[b].swapfile, vim.bo[b].modeline = "nofile", "wipe", false, false
+      vim.bo[b].undolevels = -1
+      local lines = vim.split((p.text:gsub("\r\n", "\n")), "\n", { plain = true })
+      if #lines > 1 and lines[#lines] == "" then table.remove(lines) end
+      vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+      pcall(vim.api.nvim_buf_set_name, b, "llembas://shown/" .. tostring(p.toolCallId) .. "/" .. name)
+      -- Highlighting only, from the name: a file type's plugins are not started for text a model chose.
+      local ft = vim.filetype.match({ filename = name })
+      if ft then pcall(function() vim.bo[b].syntax = ft end) end
+      vim.bo[b].modifiable = false
+      vim.api.nvim_win_set_buf(target, b)
+      if line then pcall(vim.api.nvim_win_set_cursor, target, { math.min(line, #lines), 0 }) end
+    end
+    chat.line(id, "- shown: " .. name .. (path and "" or " (as the agent sent it)"), "LLeMbasNote")
     S.said = "tool"
     return reply({ shown = true })
   end
-  if type(path) ~= "string" or path == "" then return reply({ shown = false, reason = "no path" }) end
-  if vim.fn.filereadable(path) == 0 then return reply({ shown = false, reason = "the editor cannot read that file" }) end
-  local texty = ({ markdown = true, code = true, text = true, html = true, table = true, svg = true, notebook = true })[p.kind or ""]
+  -- Not text: on this machine the agent says where the file is (`uri`).
+  local ok, path = pcall(function() return type(p.uri) == "string" and vim.uri_to_fname(p.uri) or nil end)
+  if not ok or type(path) ~= "string" or path == "" then return reply({ shown = false, reason = "This editor shows only files on this computer." }) end
+  if vim.fn.filereadable(path) == 0 then return reply({ shown = false, reason = "The editor cannot read that file." }) end
   S.shown = path
-  local rel = vim.fn.fnamemodify(path, ":.")
-  if texty then
-    if target then
-      vim.api.nvim_win_call(target, function()
-        pcall(vim.cmd, "keepalt edit " .. vim.fn.fnameescape(path))
-        if tonumber(p.line) then pcall(vim.api.nvim_win_set_cursor, 0, { tonumber(p.line), 0 }) end
-      end)
-    end
-    chat.line("show:" .. tostring(p.toolCallId), "- shown: " .. rel, "LLeMbasNote")
-  else
-    chat.line("show:" .. tostring(p.toolCallId), ("- shown: %s (%s) — :LLeMbasOpen opens it"):format(rel, tostring(p.kind or "file")), "LLeMbasNote")
-  end
+  chat.line(id, ("- shown: %s (%s) — :LLeMbasOpen opens it"):format(vim.fn.fnamemodify(path, ":."), tostring(p.kind or "file"):gsub("[^%w_]", "")), "LLeMbasNote")
   S.said = "tool"
   reply({ shown = true })
 end
@@ -1163,7 +1456,9 @@ function M.status_popup()
   local lines = {
     "◈ LLeMbas " .. M.version,
     "──────────────────────────────────────────",
-    "Agent:         " .. (S.ready and "connected" or S.conn and "starting…" or "idle"),
+    "Agent:         " .. (S.ready and ("LLeMbas CLI " .. (S.cli or "(version not said)")) or S.conn and "starting…"
+      or (S.start_error and ("not running: " .. S.start_error) or "not running (starts when needed)")),
+    "Folder:        " .. (S.cwd or vim.fn.getcwd()),
     "Session:       " .. (S.session or "(none)"),
     "Title:         " .. (S.title or "—"),
     "Mode:          " .. (S.mode or "—"),
@@ -1171,7 +1466,8 @@ function M.status_popup()
     "Busy:          " .. (S.busy and (S.progress or "working") or "no"),
     "Usage:         " .. (S.usage and ("↑" .. ui.format_tokens(S.usage.input) .. " ↓" .. ui.format_tokens(S.usage.output)) or "—"),
     "",
-    "Autocomplete:  " .. (c.auto and "on" or "off") .. "  (debounce " .. tostring(c.debounce_ms) .. "ms)",
+    "Autocomplete:  " .. (c.auto and "on" or "off") .. "  (debounce " .. tostring(c.debounce_ms) .. "ms)"
+      .. (require("llembas.complete").why() and ("\n  no suggestions: " .. require("llembas.complete").why()) or ""),
     "Scope / Cap:   " .. (c.length or "auto") .. " · " .. (c.max_tokens and (tostring(c.max_tokens) .. " tokens") or "server default"),
     "Instructions:  " .. ((c.instructions and c.instructions ~= "") and c.instructions or "(none)"),
     "Window model:  " .. (c.model or "(account default)"),
@@ -1194,6 +1490,8 @@ function M.help()
     "  :LLeMbasCompact          Compact session context",
     "  :LLeMbasStop             Stop running turn",
     "  :LLeMbasStatus           Show agent & autocomplete status",
+    "  :LLeMbasRestart          Stop the agent (starts again when needed)",
+    "  :LLeMbasLog              What the agent wrote on stderr",
     "",
     "Coding:",
     "  :[range]LLeMbasAsk       Ask about selection (or attach)",
@@ -1259,9 +1557,13 @@ end
 
 M.version = read_repo_version()
 M._state = S -- for the tests
+M._words = WORDS
+M._say = words
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   group = vim.api.nvim_create_augroup("llembas", { clear = true }),
+  -- The agent ends with the editor: its input closes, it is told to stop, and Neovim's own exit
+  -- closes the pipe of any that is slow, at which the CLI ends by itself.
   callback = function() if S.conn then S.conn:stop() end end,
 })
 vim.api.nvim_create_autocmd({ "FileChangedShellPost", "BufReadPost" }, {
