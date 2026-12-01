@@ -4,20 +4,41 @@
 // in a shown file — is a hook. No `vscode` here.
 const { EventEmitter } = require('node:events');
 const { promptParams } = require('./context');
+const { notSignedIn, say } = require('./words');
 
 const DETAIL_MAX = 20000;
+// How long a request may go unanswered. A turn has no limit (Stop ends it); what would leave
+// the view waiting for ever has one.
+const WAIT = { session: 60000, quick: 30000, mode: 15000, compact: 600000 };
+
+/**
+ * A progress object of the CLI (`phase` and its data) as the few words the view shows, or ''.
+ * The same reading as the Neovim plugin's.
+ */
+function progressText(p) {
+  if (!p || typeof p !== 'object' || typeof p.phase !== 'string') return '';
+  const one = (v) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 80) : '');
+  const text = p.phase.replace(/_/g, ' ');
+  let more = '';
+  if (p.phase === 'running_tool') more = one(p.what) || one(p.tool);
+  else if (p.phase === 'loading_model' || p.phase === 'waiting_for_model') more = one(p.model);
+  else if (p.phase === 'failed' || p.phase === 'stopped') more = one(p.reason);
+  else if (p.phase === 'retrying') {
+    more = one(p.reason);
+    if (Number.isFinite(p.in)) more = (more ? more + ', ' : '') + `again in ${Math.max(0, Math.round(p.in))} s`;
+  } else if (p.phase === 'queued' && Number.isFinite(p.ahead)) more = `${p.ahead} ahead`;
+  else if (p.phase === 'waiting_for_subagents' && Number.isFinite(p.running)) more = `${p.running} running`;
+  else if (p.phase === 'reading_prompt' && Number.isFinite(p.done) && p.total > 0) more = `${Math.floor((100 * p.done) / p.total)}%`;
+  return more ? `${text}: ${more}` : text;
+}
 
 function sentence(text) {
   const s = String(text || '').trim();
   return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? '' : '.') : '';
 }
 
-/** Normalize an entry from `_lembas/files/search` (`{ path, kind }` or plain string). */
+/** An entry of `_lembas/files/search` (`{ path, kind }`), or `null` for anything else. */
 function normalizeFileEntry(entry) {
-  if (typeof entry === 'string') {
-    const clean = entry.replace(/\/$/, '');
-    return clean ? { path: clean, kind: entry.endsWith('/') ? 'dir' : 'file' } : null;
-  }
   if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path) {
     return { path: entry.path.replace(/\/$/, ''), kind: entry.kind === 'dir' ? 'dir' : 'file' };
   }
@@ -94,7 +115,9 @@ class Chat extends EventEmitter {
 
   _clearSession() {
     this.session = null;
+    this.sessionCwd = null;
     this.sessionStarting = null;
+    this.failed = false;
     this.busy = false;
     this.modes = [];
     this.mode = null;
@@ -181,14 +204,16 @@ class Chat extends EventEmitter {
       await agent.connect();
       this.failedAt = 0;
       this.startError = null;
+      // An older CLI is said once per agent.
+      if (agent.tooOld) this.note(agent.tooOld, 'warn');
       this.emit('connected', agent);
       this.emit('state');
       return agent;
     } catch (e) {
       if (this.agent === agent) this.agent = null;
       this.failedAt = this.now();
-      this.startError = e.message;
-      if (!quiet) this.note(sentence(e.message), 'error');
+      this.startError = sentence(e.message);
+      if (!quiet) this.note(this.startError, 'error');
       return null;
     }
   }
@@ -206,25 +231,41 @@ class Chat extends EventEmitter {
     for (const q of [...this.questions.values()]) this._settleQuestion(q, 'The agent stopped before this was answered.');
     for (const pl of [...this.planCards.values()]) this._settlePlan(pl, 'The agent stopped before this was answered.');
     this._clearSession();
-    if (e && e.started && had) this.note(`The agent stopped (${e.signal || 'exit ' + e.code})${e.last ? ': ' + e.last : '.'}`, 'error');
-    else if (!e && had) this.note('The agent was stopped. The next message starts a new session.');
+    if (e && e.started && had) {
+      this.note(`The agent stopped (${e.signal ? 'signal ' + e.signal : 'exit ' + e.code})${e.last ? ': ' + e.last : '.'}`, 'error');
+      this.note('The next message starts it again. The Output panel (LLeMbas) shows what it wrote.');
+    } else if (!e && had && !this.quietRetire) this.note('The agent was stopped. The next message starts a new session.');
     this.emit('stopped');
     this.emit('state');
   }
 
   /** Stop the agent on purpose (another command, or the person asked). It starts again when needed. */
-  stopAgent() {
+  stopAgent(quiet) {
     const agent = this.agent;
     if (!agent) return;
     agent.stop();
-    this._retire(agent, null);
+    this.quietRetire = !!quiet;
+    try {
+      this._retire(agent, null);
+    } finally {
+      this.quietRetire = false;
+    }
+  }
+
+  /**
+   * A failure in words for the person. One that says the CLI is not signed in also ends the
+   * agent: one started before the sign-in is not asked to notice it, the next use starts anew.
+   */
+  words(e) {
+    if (notSignedIn(e) && this.agent && !this.busy) this.stopAgent(true);
+    return say(e);
   }
 
   /** A request of the editor's own (`_lembas/complete`, `_lembas/edit`, …). Rejects when the agent cannot be had. */
-  async request(method, params, quiet) {
+  async request(method, params, quiet, timeoutMs) {
     const agent = await this.connect(quiet);
     if (!agent) throw new Error(this.startError || 'the agent is not running');
-    return agent.request(method, params);
+    return agent.request(method, params, timeoutMs);
   }
 
   notify(method, params) {
@@ -240,21 +281,34 @@ class Chat extends EventEmitter {
     if (this.session) return Promise.resolve(true);
     if (this.sessionStarting) return this.sessionStarting;
     const starting = (async () => {
-      const agent = await this.connect(false);
-      if (!agent) return false;
-      const o = this.options();
-      const meta = {};
-      if (o.mode) meta.mode = o.mode;
-      if (o.model) meta.model = o.model;
+      let agent;
       let r;
-      try {
-        r = await agent.request('session/new', { cwd: this.io.cwd(), mcpServers: [], _meta: meta });
-      } catch (e) {
-        if (this.agent === agent) this.note('No session: ' + sentence(e.message), 'error');
-        return false;
+      const cwd = this.io.cwd();
+      for (let attempt = 0; ; attempt++) {
+        agent = await this.connect(false);
+        if (!agent) return false;
+        const o = this.options();
+        const meta = {};
+        if (o.mode) meta.mode = o.mode;
+        if (o.model) meta.model = o.model;
+        try {
+          r = await agent.request('session/new', { cwd, mcpServers: [], _meta: meta }, WAIT.session);
+          break;
+        } catch (e) {
+          if (this.agent !== agent) return false;
+          if (notSignedIn(e)) {
+            // This agent may have started before the person signed in: a new one is asked once
+            // before anything is said.
+            this.stopAgent(true);
+            if (attempt === 0) continue;
+            this.note(say(e), 'error');
+          } else this.note('No session: ' + sentence(say(e)), 'error');
+          return false;
+        }
       }
       if (this.agent !== agent || !r || typeof r.sessionId !== 'string') return false;
       this.session = r.sessionId;
+      this.sessionCwd = cwd;
       const lembas = (r._meta && r._meta.lembas) || {};
       this.modes = (r.modes && Array.isArray(r.modes.availableModes) && r.modes.availableModes) || [];
       this.mode = (r.modes && r.modes.currentModeId) || lembas.mode || null;
@@ -282,6 +336,7 @@ class Chat extends EventEmitter {
     this.add({ kind: 'user', text, label: w.label || '' });
     this.said = 'user';
     this.busy = true;
+    this.failed = false;
     this.progress = '';
     this.emit('state');
     try {
@@ -290,13 +345,22 @@ class Chat extends EventEmitter {
       try {
         const r = await agent.request('session/prompt', promptParams(this.session, text, w.editor, agent.has('editor')));
         const lembas = (r && r._meta && r._meta.lembas) || {};
+        // The failure as the answer carries it, unless the event has said it already.
+        if (lembas.error && typeof lembas.error === 'object' && typeof lembas.error.message === 'string' && !this.failed) {
+          this.note('The turn failed: ' + sentence(say(lembas.error)), 'error');
+        }
         if (typeof lembas.message === 'string' && lembas.message) this.note(lembas.message);
         if (typeof lembas.summary === 'string' && lembas.summary) this.note('Compacted: ' + lembas.summary);
         if (r && r.stopReason && r.stopReason !== 'end_turn') {
           this.note(r.stopReason === 'cancelled' ? 'Stopped.' : 'The turn ended: ' + String(r.stopReason).replace(/_/g, ' ') + '.');
         }
+        // Messages sent while it worked that the turn ended before taking in: said, so they are not lost.
+        if (Array.isArray(lembas.unsent) && lembas.unsent.length) {
+          this.note('Not taken in before the turn ended (send again): ' + lembas.unsent.map(String).join(' | '), 'warn');
+        }
       } catch (e) {
-        if (this.agent === agent) this.note('The turn failed: ' + sentence(e.message), 'error');
+        // An agent that stopped has said so itself; anything else is the turn's own failure.
+        if (this.agent === agent) this.note('The turn failed: ' + sentence(say(e)), 'error');
       }
       return true;
     } finally {
@@ -312,7 +376,7 @@ class Chat extends EventEmitter {
     if (!this.busy || !this.agent || !this.session || !this.has('steer')) return false;
     const trimmed = String(text || '').trim();
     if (!trimmed) return false;
-    await this.agent.request('_lembas/steer', { sessionId: this.session, text: trimmed });
+    await this.agent.request('_lembas/steer', { sessionId: this.session, text: trimmed }, WAIT.mode);
     this.add({ kind: 'user', text: trimmed, label: 'sent while working' });
     return true;
   }
@@ -320,7 +384,7 @@ class Chat extends EventEmitter {
   /** Compact the session's conversation history (`_lembas/session/compact`). */
   async compact() {
     if (this.busy || !this.agent || !this.session) return false;
-    const r = await this.agent.request('_lembas/session/compact', { sessionId: this.session });
+    const r = await this.agent.request('_lembas/session/compact', { sessionId: this.session }, WAIT.compact);
     const summary = r && typeof r.summary === 'string' ? r.summary.trim() : '';
     this.note(summary ? 'Session compacted: ' + summary : 'Session compacted.');
     return true;
@@ -356,7 +420,7 @@ class Chat extends EventEmitter {
 
   async setMode(id) {
     if (!(await this.ensureSession())) return false;
-    await this.agent.request('session/set_mode', { sessionId: this.session, modeId: id });
+    await this.agent.request('session/set_mode', { sessionId: this.session, modeId: id }, WAIT.mode);
     this.mode = id;
     this.emit('state');
     return true;
@@ -365,7 +429,7 @@ class Chat extends EventEmitter {
   /** The session's model, for this session only. */
   async setModel(id) {
     if (!(await this.ensureSession())) return false;
-    const r = await this.agent.request('_lembas/configure', { sessionId: this.session, model: id });
+    const r = await this.agent.request('_lembas/configure', { sessionId: this.session, model: id }, WAIT.quick);
     this.model = (r && r.model) || id;
     this.emit('state');
     return true;
@@ -373,7 +437,7 @@ class Chat extends EventEmitter {
 
   /** The models the sign-in offers, and the person's two settings (`_lembas/models`). */
   async loadModels(quiet) {
-    const r = await this.request('_lembas/models', {}, quiet);
+    const r = await this.request('_lembas/models', {}, quiet, WAIT.quick);
     this.models = r && Array.isArray(r.models) ? r.models.filter((m) => m && typeof m.id === 'string') : [];
     this.settings = { autocomplete: (r && r.autocomplete) || null, main: (r && r.main) || null };
     this.emit('state');
@@ -383,7 +447,7 @@ class Chat extends EventEmitter {
   /** Slash commands & skills available in this session (`_lembas/commands`). */
   async loadCommands() {
     if (!this.agent || !this.session) return [];
-    const r = await this.agent.request('_lembas/commands', { sessionId: this.session });
+    const r = await this.agent.request('_lembas/commands', { sessionId: this.session }, WAIT.quick);
     const list = r && Array.isArray(r.commands) ? r.commands : [];
     this.commands = list
       .filter((c) => c && typeof c.name === 'string')
@@ -391,7 +455,7 @@ class Chat extends EventEmitter {
         name: String(c.name),
         description: String(c.description || ''),
         hint: String((c.input && c.input.hint) || ''),
-        kind: String((c._meta && c._meta.lembas && c._meta.lembas.kind) || c.source || ''),
+        kind: String((c._meta && c._meta.lembas && c._meta.lembas.kind) || ''),
       }));
     this.emit('state');
     return this.commands;
@@ -404,13 +468,13 @@ class Chat extends EventEmitter {
     const params = { query: String(query || ''), limit: limit || 30 };
     if (this.session) params.sessionId = this.session;
     else params.cwd = this.io.cwd();
-    const r = await agent.request('_lembas/files/search', params);
+    const r = await agent.request('_lembas/files/search', params, WAIT.quick);
     return (r && Array.isArray(r.files) ? r.files : []).map(normalizeFileEntry).filter(Boolean);
   }
 
   /** List previous sessions in this project (`_lembas/sessions/list`). */
   async listSessions(limit) {
-    const r = await this.request('_lembas/sessions/list', { cwd: this.io.cwd(), limit: limit || 30 });
+    const r = await this.request('_lembas/sessions/list', { cwd: this.io.cwd(), limit: limit || 30 }, false, WAIT.quick);
     return r && Array.isArray(r.sessions) ? r.sessions : [];
   }
 
@@ -419,13 +483,14 @@ class Chat extends EventEmitter {
     if (this.busy) return false;
     const agent = await this.connect(false);
     if (!agent) return false;
-    const r = await agent.request('_lembas/sessions/resume', { sessionId });
+    const r = await agent.request('_lembas/sessions/resume', { sessionId }, WAIT.session);
     if (this.agent !== agent || !r || typeof r.sessionId !== 'string') return false;
     const models = this.models;
     this._clearSession();
     this.agent = agent;
     this.models = models;
     this.session = r.sessionId;
+    this.sessionCwd = typeof r.cwd === 'string' && r.cwd ? r.cwd : this.io.cwd();
     this.title = typeof r.title === 'string' ? r.title : '';
     const lembas = (r._meta && r._meta.lembas) || {};
     this.modes = (r.modes && Array.isArray(r.modes.availableModes) && r.modes.availableModes) || [];
@@ -453,8 +518,8 @@ class Chat extends EventEmitter {
             id: 'i' + this.nextItem++,
             kind: 'tool',
             toolCallId: String(t.id || 'h' + this.nextItem),
-            title: String(t.title || t.name || 'tool'),
-            toolKind: String(t.kind || ''),
+            title: String(t.name || 'tool'),
+            toolKind: '',
             status: t.isError ? 'failed' : 'completed',
             output: out.length > DETAIL_MAX ? out.slice(0, DETAIL_MAX) + '\n…' : out,
             files: [],
@@ -464,27 +529,6 @@ class Chat extends EventEmitter {
         if (typeof turn.text === 'string' && turn.text.trim()) {
           this.items.push({ id: 'i' + this.nextItem++, kind: 'agent', text: turn.text });
         }
-        continue;
-      }
-      // Legacy combined shape fallback ({ user, assistant, tools })
-      if (typeof turn.user === 'string' && turn.user.trim()) {
-        this.items.push({ id: 'i' + this.nextItem++, kind: 'user', text: turn.user, label: '' });
-      }
-      for (const t of Array.isArray(turn.tools) ? turn.tools : []) {
-        this.items.push({
-          id: 'i' + this.nextItem++,
-          kind: 'tool',
-          toolCallId: String(t.id || 'h' + this.nextItem),
-          title: String(t.title || t.name || 'tool'),
-          toolKind: String(t.kind || ''),
-          status: t.isError ? 'failed' : 'completed',
-          output: typeof t.output === 'string' ? t.output.slice(0, DETAIL_MAX) : '',
-          files: [],
-          denied: false,
-        });
-      }
-      if (typeof turn.assistant === 'string' && turn.assistant.trim()) {
-        this.items.push({ id: 'i' + this.nextItem++, kind: 'agent', text: turn.assistant });
       }
     }
     this.emit('reset');
@@ -496,7 +540,7 @@ class Chat extends EventEmitter {
 
   /** Read the two saved model settings, or save `set` first (`_lembas/editor/settings`). */
   async editorSettings(set) {
-    const r = await this.request('_lembas/editor/settings', set ? { set } : {});
+    const r = await this.request('_lembas/editor/settings', set ? { set } : {}, false, WAIT.quick);
     this.settings = { autocomplete: (r && r.autocomplete) || null, main: (r && r.main) || null };
     return this.settings;
   }
@@ -532,12 +576,21 @@ class Chat extends EventEmitter {
         this.title = ev.title;
         this.emit('state');
       } else if (ev.type === 'phase') {
-        const p = ev.progress;
-        this.progress = p && typeof p.phase === 'string' ? p.phase.replace(/_/g, ' ') + (p.detail ? ': ' + p.detail : '') : '';
+        // The main agent's phase; a subagent's (`agent`) is the tree's to show.
+        if (ev.agent !== undefined && ev.agent !== null) return;
+        this.progress = progressText(ev.progress);
         this.emit('state');
-      } else if (ev.type === 'usage') {
-        const input = Number(ev.input_tokens ?? ev.input ?? ev.tokens_in ?? 0) || 0;
-        const output = Number(ev.output_tokens ?? ev.output ?? ev.tokens_out ?? 0) || 0;
+      } else if (ev.type === 'error' && typeof ev.message === 'string' && ev.message.trim()) {
+        // A turn that failed ends as any other does (`end_turn`): this is where it says why.
+        this.failed = true;
+        this.note('The turn failed: ' + sentence(say({ message: ev.message, code: ev.code })), 'error');
+        this.busy = false;
+        this.progress = '';
+        this.emit('state');
+      } else if (ev.type === 'usage' && ev.usage && typeof ev.usage === 'object' && !ev.child) {
+        // The session's own requests; a subagent's (`child`) say nothing about this conversation.
+        const input = Number(ev.usage.input) || 0;
+        const output = Number(ev.usage.output) || 0;
         if (input || output) {
           this.usage = {
             input: (this.usage ? this.usage.input : 0) + input,
@@ -870,4 +923,4 @@ function diffItems(content) {
   return out;
 }
 
-module.exports = { Chat, diffItems, normalizeFileEntry, normalizeAnswer };
+module.exports = { Chat, diffItems, normalizeFileEntry, normalizeAnswer, progressText };

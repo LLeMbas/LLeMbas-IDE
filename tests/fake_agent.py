@@ -32,7 +32,8 @@ A turn is steered by words in the prompt's last text block:
 A prompt that is `/compact` is the command, as the CLI runs it. A completion is steered by words
 in its prefix (SLOWC waits to be cancelled, FAILC is a server failure, BUSYC is `busy`), a rewrite
 by words in its instruction (SLOWE waits to be cancelled, `REPLACE <text>` answers that text,
-SAME answers the selection, EMPTYE is a model that answered nothing).
+SAME answers the selection, ADDLINE puts the first line in capitals and adds a line after the second,
+EMPTYE is a model that answered nothing; anything else answers the selection in capitals).
 
 Environment:
   FAKE_AGENT_LOG           every message received is appended, one JSON object a line
@@ -657,10 +658,12 @@ def edit(msg):
             new = p["instruction"][len("REPLACE "):].replace("\\n", "\n")
         elif "SAME" in p["instruction"]:
             new = text
-        else:
+        elif "ADDLINE" in p["instruction"]:
             # The first line in capitals, a line added after the second, the rest as it was.
             lines = text.split("\n")
             new = "\n".join([lines[0].upper()] + lines[1:2] + ["    # added by the rewrite"] + lines[2:])
+        else:
+            new = text.upper()
         # The text ends with a line break exactly when the selection did.
         new = new.rstrip("\n") + ("\n" if text.endswith("\n") else "")
         if eid:

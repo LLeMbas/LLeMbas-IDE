@@ -337,12 +337,12 @@ vim.cmd("edit!")
 -- A rewrite is shown, and nothing is written before it is accepted.
 local D = require("llembas.diff")
 local before_text = vim.api.nvim_buf_get_lines(fbuf, 0, -1, false)
-vim.cmd("1,2LLeMbasEdit make it louder")
+vim.cmd("1,2LLeMbasEdit ADDLINE make it louder")
 check("rewrite: two changes are shown", wait(function() return D.pending(fbuf) == 2 end), tostring(D.pending(fbuf)))
 check("rewrite: the buffer is as it was", vim.deep_equal(vim.api.nvim_buf_get_lines(fbuf, 0, -1, false), before_text))
 local e = last_call("_lembas/edit")
 check("rewrite: the request has the text, the lines around it, the instruction, the session and an id",
-  e and e.text == "def a():\n    return 1" and e.after:find("def b", 1, true) and e.before == "" and e.instruction == "make it louder"
+  e and e.text == "def a():\n    return 1" and e.after:find("def b", 1, true) and e.before == "" and e.instruction == "ADDLINE make it louder"
   and e.path == file and type(e.id) == "string" and e.sessionId == "ses_test" and e.model == nil, vim.inspect(e))
 vim.api.nvim_win_set_cursor(0, { 1, 0 })
 vim.cmd("LLeMbasAccept")
@@ -353,7 +353,7 @@ vim.cmd("LLeMbasReject")
 check("rewrite: rejecting the other leaves its lines alone and nothing shown",
   D.pending(fbuf) == 0 and vim.deep_equal(vim.api.nvim_buf_get_lines(fbuf, 0, -1, false),
     { "DEF A():", "    return 1", "", "def b():", "    return 2" }))
-vim.cmd("4,5LLeMbasEdit again")
+vim.cmd("4,5LLeMbasEdit ADDLINE again")
 wait(function() return D.pending(fbuf) == 2 end)
 vim.cmd("LLeMbasAccept!")
 check("rewrite: accepting all makes both, in the right places",
@@ -376,7 +376,7 @@ vim.wait(150)
 
 -- A change whose lines you removed meanwhile takes nothing else with it.
 vim.api.nvim_buf_set_lines(fbuf, 0, -1, false, { "def a():", "    return 1", "keep me", "and me" })
-vim.cmd("1,2LLeMbasEdit once more")
+vim.cmd("1,2LLeMbasEdit ADDLINE once more")
 wait(function() return D.pending(fbuf) == 2 end)
 vim.api.nvim_buf_set_lines(fbuf, 0, 1, false, {})
 vim.api.nvim_win_set_cursor(0, { 1, 0 })

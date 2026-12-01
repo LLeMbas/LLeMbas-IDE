@@ -2,7 +2,8 @@
 // Autocomplete on `_lembas/complete`: the waiting before a request is sent, the cancelling of
 // the one before it, and what happens to an answer nobody waits for any more. No `vscode` here.
 
-const REFUSALS = new Set(['no_model', 'not_allowed', 'not_logged_in', 'unsupported']);
+// Refusals that stay true until something is changed: said once, and typing asks no more.
+const REFUSALS = new Set(['no_model', 'not_allowed', 'unknown_model', 'not_logged_in', 'unsupported']);
 
 const LENGTH_PRESETS = {
   auto: { tokens: 0, instruction: '' },

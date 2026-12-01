@@ -62,6 +62,8 @@ function host(t, env) {
 }
 
 const flat = (ast) => JSON.stringify(ast);
+/** Everything the agent said in the items given, as the page was sent it. */
+const saidIn = (list) => list.filter((i) => i.kind === 'agent').map((i) => flat(i.ast)).join('');
 
 test('activation registers the view, every command of the manifest, the providers and a status item', (t) => {
   const { s, view } = host(t);
@@ -98,9 +100,12 @@ test('a message typed in the view is answered, and the reply reaches the page as
   assert.deepEqual({ kind: user.kind, text: user.text }, { kind: 'user', text: 'hello' });
   assert.equal(agent.text, undefined, "the model's text is not sent as a string to draw");
   assert.equal(flat(agent.ast), flat([{ t: 'p', c: [{ t: 'text', v: 'Hello there.' }, { t: 'br' }, { t: 'text', v: 'Second line' }] }]));
-  assert.equal(state().mode, 'ask');
+  assert.equal(state().mode, 'manual');
+  assert.deepEqual(state().modes.map((m) => m.id), ['manual', 'edit', 'auto', 'plan']);
   assert.equal(state().model, 'example/model-a');
+  assert.deepEqual(state().usage, { input: 1200, output: 34 });
   await until(() => state().models.length === 3);
+  assert.deepEqual(sent().find((m) => m.method === 'initialize').params.clientInfo, { name: 'llembas-vscode', version: '0.0.0' });
   // The file in front and the cursor went with the prompt.
   const prompt = sent().find((m) => m.method === 'session/prompt');
   assert.deepEqual(prompt.params._meta.lembas.editor, { path: path.join(dir, 'oven.py'), cursor: { line: 2 } });
@@ -319,7 +324,7 @@ test('autocomplete without a model: said once with a button, quiet until one is 
   });
   s.picks.push((items) => items.find((i) => i.label === 'Only this window'));
   assert.equal(await ask(), undefined);
-  assert.deepEqual(s.messages[0], { level: 'info', text: 'LLeMbas: No autocomplete model is chosen. Choose one in your settings on the server.', buttons: ['Choose a model'] });
+  assert.deepEqual(s.messages[0], { level: 'info', text: 'LLeMbas: no suggestions: No autocomplete model is chosen. Choose one in your settings on the server.', buttons: ['Choose a model'] });
   await until(() => s.statusItems[0].text === '$(sparkle) LLeMbas: model-b');
   assert.match(s.statusItems[0].tooltip, /example\/model-b \(this window only\)/);
   assert.equal(s.messages.length, 1);
@@ -411,19 +416,29 @@ test("an approval that carries a diff opens the editor's diff view before the an
   assert.deepEqual(items().find((i) => i.kind === 'tool').files, [file]);
 });
 
-test('unsaved text: the agent reads an open file from the editor, and any other file itself', async (t) => {
-  const { vscode, view, items, idle, dir } = host(t);
+test('unsaved text: the agent reads an open file from the editor, and any other text file from the disk through it', async (t) => {
+  const { vscode, view, items, idle, dir, sent } = host(t);
   const file = path.join(dir, 'draft.md');
   fs.writeFileSync(file, 'saved text\n');
   vscode.__.open(file, 'unsaved text\nline two\n');
   view.say({ type: 'send', text: `READ ${file}` });
   await until(() => items().some((i) => i.kind === 'agent'));
   await idle();
-  assert.match(flat(items().find((i) => i.kind === 'agent').ast), /read=\\"unsaved text\\\\nline two\\\\n\\"/);
-  view.say({ type: 'send', text: `READ ${path.join(dir, 'not-open.md')}` });
-  await until(() => items().filter((i) => i.kind === 'agent').length === 2);
+  assert.match(saidIn(items()), /read=\\"unsaved text\\\\nline two\\\\n\\"/);
+  const closed = path.join(dir, 'not-open.md');
+  fs.writeFileSync(closed, '\ufeffon the disk\r\n');
+  view.say({ type: 'send', text: `READ ${closed}` });
+  await until(() => /read=.*read=/.test(saidIn(items())));
   await idle();
-  assert.match(flat(items().filter((i) => i.kind === 'agent')[1].ast), /read=null/);
+  assert.match(saidIn(items()), /read=\\"\\\\ufeffon the disk\\\\r\\\\n\\"/, 'a file that is not open is answered from the disk, byte for byte');
+  const binary = path.join(dir, 'blob.bin');
+  fs.writeFileSync(binary, Buffer.from([97, 0, 255]));
+  view.say({ type: 'send', text: `READ ${binary}` });
+  await idle();
+  await until(() => sent().some((m) => m.error && /not a text file/.test(m.error.message)));
+  view.say({ type: 'send', text: `READ ${path.join(dir, 'nothing-there.md')}` });
+  await until(() => /read=null/.test(saidIn(items())));
+  await idle();
 });
 
 test('media: a picture is shown in the chat; only kinds that are merely displayed open, the rest are shown in their folder', async (t) => {
@@ -452,8 +467,8 @@ test('media: a picture is shown in the chat; only kinds that are merely displaye
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(s.executed.filter((e) => e[0] === 'vscode.open').length, 1, 'its key opens nothing any more');
   const script = path.join(dir, 'setup.sh');
-  fs.writeFileSync(script, '#!/bin/sh\necho hello from a script that must not run\n');
-  view.say({ type: 'send', text: `SHOW ${script} WITHURI` });
+  fs.writeFileSync(script, Buffer.concat([Buffer.from('#!/bin/sh\necho hello from a script that must not run\n'), Buffer.from([0])]));
+  view.say({ type: 'send', text: `SHOW ${script}` });
   await until(() => items().some((i) => i.kind === 'media'));
   await idle();
   const line = items().find((i) => i.kind === 'media');
@@ -467,13 +482,13 @@ test('media: a picture is shown in the chat; only kinds that are merely displaye
   assert.equal(s.executed.filter((e) => e[0] === 'vscode.open').length, 1, 'and not opened in the editor');
 
   // A program that calls itself a PDF, and a document with macros: the same.
-  for (const [name, content] of [['invoice.pdf', 'MZ\x90\x00 not a pdf at all'], ['letter.docm', 'PK\x03\x04 macros inside'], ['tool.pyw', 'import os\n']]) {
+  for (const [name, content] of [['invoice.pdf', 'MZ\x90\x00 not a pdf at all'], ['letter.docm', 'PK\x03\x04\x00 macros inside'], ['tool.pyw', 'import os\n\x00']]) {
     view.say({ type: 'new' });
     await until(() => items().length === 0);
     const file = path.join(dir, name);
     fs.writeFileSync(file, content, 'latin1');
     const reveals = s.executed.filter((e) => e[0] === 'revealFileInOS').length;
-    view.say({ type: 'send', text: `SHOW ${file} WITHURI` });
+    view.say({ type: 'send', text: `SHOW ${file}` });
     await until(() => items().some((i) => i.kind === 'media'));
     await idle();
     assert.equal(items().find((i) => i.kind === 'media').opens, false, name);
@@ -486,7 +501,7 @@ test('media: a picture is shown in the chat; only kinds that are merely displaye
   await until(() => items().length === 0);
   const pdf = path.join(dir, 'report.pdf');
   fs.writeFileSync(pdf, '%PDF-1.7\n' + 'x'.repeat(2000));
-  view.say({ type: 'send', text: `SHOW ${pdf} WITHURI` });
+  view.say({ type: 'send', text: `SHOW ${pdf}` });
   await until(() => items().some((i) => i.kind === 'media'));
   await idle();
   view.say({ type: 'openMedia', key: items().find((i) => i.kind === 'media').key });
@@ -498,7 +513,7 @@ test('a text the agent shows that is no file here opens as a read-only document,
   const { view, items, idle, s } = host(t);
   const elsewhere = path.join(tempDir(t), 'page.html');
   fs.writeFileSync(elsewhere, '<script>alert(1)</script>\n');
-  view.say({ type: 'send', text: `SHOWTEXT ${elsewhere}` });
+  view.say({ type: 'send', text: `SHOW ${elsewhere}` });
   await until(() => items().some((i) => i.kind === 'note'));
   await idle();
   const [, doc] = s.executed.find((e) => e[0] === 'showTextDocument');
@@ -511,7 +526,7 @@ test('a text the agent shows that is no file here opens as a read-only document,
   assert.equal(s.contentProviders.get('llembas-diff').provideTextDocumentContent(doc.uri), '', 'let go with the transcript');
 });
 
-test("the agent's write: put into the open document and saved before the answer; a file not open is left to the agent", async (t) => {
+test("the agent's write: put into the open document and saved before the answer; a file not open goes to the disk", async (t) => {
   const { vscode, view, items, idle, sent, dir, s } = host(t);
   const open = path.join(dir, 'open.txt');
   const closed = path.join(dir, 'closed.txt');
@@ -524,7 +539,7 @@ test("the agent's write: put into the open document and saved before the answer;
   await until(() => items().some((i) => i.kind === 'agent'));
   await idle();
   assert.deepEqual(sent().find((m) => m.method === 'initialize').params.clientCapabilities.fs, { readTextFile: true, writeTextFile: true });
-  assert.match(flat(items().find((i) => i.kind === 'agent').ast), /put=client/);
+  assert.match(saidIn(items()), /put=client/);
   assert.equal(editor.document.text, 'put by the agent\n', 'in the document');
   assert.equal(fs.readFileSync(open, 'utf8'), 'put by the agent\n', 'and on disk');
   assert.equal(editor.document.isDirty, false);
@@ -534,10 +549,27 @@ test("the agent's write: put into the open document and saved before the answer;
   assert.equal(fs.readFileSync(other, 'utf8'), 'untouched\n');
 
   view.say({ type: 'send', text: `PUT ${closed}` });
-  await until(() => items().filter((i) => i.kind === 'agent').length === 2);
+  await until(() => /put=client.*put=client/.test(saidIn(items())));
   await idle();
-  assert.match(flat(items().filter((i) => i.kind === 'agent')[1].ast), /put=disk/);
+  assert.equal(fs.readFileSync(closed, 'utf8'), 'put by the agent\n', 'a file that is not open is written to the disk by the editor');
   assert.ok(!vscode.workspace.textDocuments.some((d) => d.uri.fsPath === closed), 'nothing was opened for it');
+
+  // The whole of an edit, as the CLI makes it: read, then changed — in the editor, and not open.
+  view.say({ type: 'send', text: `EDIT ${open}` });
+  await until(() => /edit=client/.test(saidIn(items())));
+  await idle();
+  assert.equal(editor.document.text, 'PUT BY THE AGENT\n', 'an edit right after a write is not refused as changed');
+  view.say({ type: 'send', text: `READ ${closed} then EDIT ${closed}` });
+  await until(() => /edit=client.*edit=client/.test(saidIn(items())));
+  await idle();
+  assert.equal(fs.readFileSync(closed, 'utf8'), 'PUT BY THE AGENT\n', 'a file the agent read here and that is not open can still be edited');
+  editor.document.text = 'typed by the person since\n';
+  editor.document.version += 1;
+  view.say({ type: 'send', text: `EDIT ${open}` });
+  await until(() => /edit=refused/.test(saidIn(items())));
+  await idle();
+  assert.equal(editor.document.text, 'typed by the person since\n', 'text the person changed since the agent read it is not written over');
+  assert.ok(items().some((i) => i.kind === 'tool' && i.status === 'failed' && /changed since you last read it/.test(i.output)));
 });
 
 test('the agent\'s write keeps a document\'s own line breaks, and saves a document that already has the text', async (t) => {
@@ -651,22 +683,23 @@ test('a command that is not installed is said in the chat, and autocomplete stay
   assert.equal(items().length, 0);
   view.say({ type: 'send', text: 'hello' });
   await until(() => items().some((i) => i.kind === 'note'));
-  assert.match(items().find((i) => i.kind === 'note').text, /^Could not start .*no-such-lembas: the command was not found\.$/);
+  assert.match(items().find((i) => i.kind === 'note').text, /^The LLeMbas CLI was not found: `.*no-such-lembas` is not a program this editor can start\. Install the CLI, or set "LLeMbas: Command" \(llembas\.command\) to its full path\.$/);
 });
 
 test('full agentic features: question & plan cards, session resume, @file search, open file:line, and mid-run steer', async (t) => {
   const { vscode, view, sent, run, items, state, idle, dir, s } = host(t);
   fs.writeFileSync(path.join(dir, 'README.md'), 'line 1\nline 2\nline 3\n');
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'src', 'app.py'), '');
 
   // 1. Question card (real CLI Answer[] shape)
   view.say({ type: 'send', text: 'QUESTION' });
   await until(() => items().some((i) => i.kind === 'question' && i.state === 'open'));
   const qCard = items().find((i) => i.kind === 'question');
-  view.say({ type: 'answerQuestion', card: qCard.id, answers: [{ kind: 'options', labels: ['SQLite'] }] });
+  view.say({ type: 'answerQuestion', card: qCard.id, answers: [{ kind: 'options', labels: ['SQLite'] }, { kind: 'custom', text: 'waybread' }] });
   await idle();
-  const qReply = items().filter((i) => i.kind === 'agent').pop();
-  assert.ok(JSON.stringify(qReply.ast).includes('SQLite'));
-  assert.ok(JSON.stringify(qReply.ast).includes('options'));
+  await until(() => /question=/.test(saidIn(items())));
+  assert.ok(saidIn(items()).includes('question={\\"answers\\": [{\\"kind\\": \\"options\\", \\"labels\\": [\\"SQLite\\"]}, {\\"kind\\": \\"custom\\", \\"text\\": \\"waybread\\"}]}'), saidIn(items()));
 
   // 2. Plan approval card (rendered as safe Markdown AST)
   view.say({ type: 'send', text: 'PLANCARD' });
@@ -675,8 +708,9 @@ test('full agentic features: question & plan cards, session resume, @file search
   assert.ok(Array.isArray(pCard.ast) && pCard.ast.length > 0);
   view.say({ type: 'answerPlan', card: pCard.id, outcome: 'approve', value: 'edit' });
   await idle();
-  const pReply = items().filter((i) => i.kind === 'agent').pop();
-  assert.ok(JSON.stringify(pReply.ast).includes('approve'));
+  await until(() => /plan=/.test(saidIn(items())));
+  assert.ok(saidIn(items()).includes('plan={\\"kind\\": \\"approve\\", \\"mode\\": \\"edit\\"}'), saidIn(items()));
+  await until(() => state().mode === 'edit');
 
   // 3. @file index search ({ path, kind } real CLI shape) & bringing up a specific file at a line
   view.say({ type: 'searchFiles', query: 'app', seq: 7 });
@@ -723,9 +757,9 @@ test('full agentic features: question & plan cards, session resume, @file search
   view.say({ type: 'send', text: 'SLOW' });
   await until(() => state().busy === true);
   view.say({ type: 'steer', text: 'focus on tests' });
-  view.say({ type: 'setMode', id: 'ask' });
+  view.say({ type: 'setMode', id: 'plan' });
   await until(() => sent().some((m) => m.method === '_lembas/steer'));
-  await until(() => state().mode === 'ask');
+  await until(() => state().mode === 'plan');
   view.say({ type: 'stop' });
   await idle();
 });

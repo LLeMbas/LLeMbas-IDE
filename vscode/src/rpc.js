@@ -16,6 +16,8 @@ class RpcError extends Error {
   }
 }
 
+const MAX_LINE_BYTES = 64 * 1024 * 1024; // a line that never ends is dropped, not kept
+
 class Rpc {
   /**
    * @param {{ write: (line: string) => void,
@@ -38,7 +40,18 @@ class Rpc {
     this.buffer += typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
     for (;;) {
       const nl = this.buffer.indexOf('\n');
-      if (nl < 0) break;
+      if (nl < 0) {
+        if (this.buffer.length > (this.io.maxLine || MAX_LINE_BYTES)) {
+          this.buffer = '';
+          this.dropping = true; // the rest of that line, when its end comes, is not a message
+        }
+        break;
+      }
+      if (this.dropping) {
+        this.dropping = false;
+        this.buffer = this.buffer.slice(nl + 1);
+        continue;
+      }
       const line = this.buffer.slice(0, nl);
       this.buffer = this.buffer.slice(nl + 1);
       if (line.trim() === '') continue;
@@ -46,7 +59,9 @@ class Rpc {
       try {
         msg = JSON.parse(line);
       } catch {
-        continue; // not ours: a stray line on stdout
+        // Not the protocol: something printed on stdout. Said to whoever keeps the agent's words.
+        if (this.io.onStray) this.io.onStray(line.slice(0, 400));
+        continue;
       }
       if (msg && typeof msg === 'object' && !Array.isArray(msg)) this._message(msg);
     }
@@ -70,6 +85,7 @@ class Rpc {
     const entry = this.waiting.get(msg.id);
     if (!entry) return;
     this.waiting.delete(msg.id);
+    if (entry.timer) clearTimeout(entry.timer);
     if (msg.error) entry.reject(new RpcError(msg.error));
     else entry.resolve(msg.result === undefined ? null : msg.result);
   }
@@ -106,12 +122,24 @@ class Rpc {
     }
   }
 
-  /** A request; resolves with the result, rejects with an RpcError. */
-  request(method, params) {
+  /**
+   * A request; resolves with the result, rejects with an RpcError. `timeoutMs`: no answer by then
+   * rejects (`error.timeout`), and an answer that comes later is dropped.
+   */
+  request(method, params, timeoutMs) {
     if (this.closed) return Promise.reject(new RpcError({ code: -32000, message: 'the agent is not running' }));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject });
+      const entry = { resolve, reject, timer: null };
+      if (timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          if (!this.waiting.delete(id)) return;
+          const e = new RpcError({ code: -32001, message: `the LLeMbas CLI did not answer ${method} within ${Math.round(timeoutMs / 1000)} seconds` });
+          e.timeout = true;
+          reject(e);
+        }, timeoutMs);
+      }
+      this.waiting.set(id, entry);
       this._write({ jsonrpc: '2.0', id, method, params: params === undefined ? {} : params });
     });
   }
@@ -126,6 +154,7 @@ class Rpc {
     this.closed = true;
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
+    for (const w of waiting) if (w.timer) clearTimeout(w.timer);
     for (const w of waiting) w.reject(new RpcError({ code: -32000, message: message || 'the agent stopped' }));
   }
 }

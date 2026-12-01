@@ -6,11 +6,13 @@ const path = require('node:path');
 const { Agent } = require('../src/agent');
 const { Chat } = require('../src/chat');
 
-const FAKE = path.join(__dirname, 'fake_agent.py');
+// The stand-in both editors' tests share: it answers in the LLeMbas CLI's own shapes.
+const FAKE = path.join(__dirname, '..', '..', 'tests', 'fake_agent.py');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llembas-vscode-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // An agent that is ending may still write its log: tried again rather than failed.
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
 }
 

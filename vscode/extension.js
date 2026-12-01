@@ -20,6 +20,7 @@ const hunksOf = require('./src/hunks');
 const markdown = require('./src/markdown');
 const media = require('./src/media');
 const { chatHtml } = require('./src/webview');
+const words = require('./src/words');
 
 const DIFF_SCHEME = 'llembas-diff';
 const VIEW_ID = 'llembas.chat';
@@ -40,15 +41,34 @@ function workingDirectory() {
   return os.homedir();
 }
 
+/** `rel` under `dir` or one of the folders above it, when that file's content is exactly `text`; else ''. */
+function fileWithText(dir, rel, text) {
+  if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return '';
+  let at = dir;
+  for (let i = 0; i < 12; i++) {
+    const file = path.join(at, rel);
+    try {
+      if (fs.statSync(file).isFile() && fs.readFileSync(file, 'utf8') === text) return file;
+    } catch {
+      // not there
+    }
+    const up = path.dirname(at);
+    if (up === at) break;
+    at = up;
+  }
+  return '';
+}
+
 function samePath(a, b) {
   const x = path.normalize(a);
   const y = path.normalize(b);
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 }
 
+/** A failure as a message of the editor's: the CLI's refusals in the words both editors use. */
 function say(e) {
-  const text = String((e && e.message) || e || 'it failed').trim();
-  return 'LLeMbas: ' + text + (/[.!?…]$/.test(text) ? '' : '.');
+  const text = (chat ? chat.words(e) : words.say(e)).trim();
+  return 'LLeMbas: ' + text + (/[.!?…`]$/.test(text) ? '' : '.');
 }
 
 // ---- texts shown in a diff view ----------------------------------------------------------
@@ -521,27 +541,61 @@ function activate(context) {
 
   // ---- the agent's questions to the editor ----
 
+  const written = new Map(); // document uri -> { version, content }: what the agent wrote last, while the document is still that
+
   const hooks = {
     /** ACP `fs/read_text_file`: a file open here is answered from the editor, saved or not. */
     readTextFile(p) {
       if (!p || typeof p.path !== 'string' || !path.isAbsolute(p.path)) throw { code: -32602, message: 'an absolute path is needed' };
-      const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && samePath(d.uri.fsPath, p.path));
-      // A file that is not open is the agent's to read from the disk itself, under its own permissions.
-      if (!doc) throw { code: -32002, message: 'not open in the editor: ' + p.path };
-      return { content: sliceLines(doc.getText(), p.line, p.limit) };
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && !d.isClosed && samePath(d.uri.fsPath, p.path));
+      if (doc) {
+        // While the document is as the agent's last write left it, the agent is given back exactly
+        // the text it wrote: it compares texts to know whether a file changed behind it, and a
+        // document never holds a text quite as it was written (its line ends are the document's).
+        const w = written.get(doc.uri.toString());
+        const text = w && w.version === doc.version ? w.content : doc.getText();
+        return { content: sliceLines(text, p.line, p.limit) };
+      }
+      // Not open: the disk's text, byte for byte. A file that is not text is the agent's own to read.
+      let bytes;
+      try {
+        bytes = fs.readFileSync(p.path);
+      } catch (e) {
+        throw { code: -32002, message: 'cannot read ' + p.path + ': ' + e.code };
+      }
+      let text;
+      try {
+        if (bytes.includes(0)) throw new Error('not text');
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        throw { code: -32002, message: 'not a text file: ' + p.path };
+      }
+      return { content: sliceLines(text, p.line, p.limit) };
     },
 
     /**
-     * ACP `fs/write_text_file`: the text becomes the content of the open document and is saved
-     * before the answer. Only that one document is touched. A file that is not open here is an
-     * error, which tells the agent to write the disk itself.
+     * ACP `fs/write_text_file`: the text becomes the file's content before the answer. A file
+     * that is open here gets it in its document, which is then saved (only that one document is
+     * touched); one that is not open is written to the disk. An editor that answers reads must
+     * take writes too, or the agent could never change a file it has read here.
      */
     async writeTextFile(p) {
       if (!p || typeof p.path !== 'string' || !path.isAbsolute(p.path) || typeof p.content !== 'string') {
         throw { code: -32602, message: 'an absolute path and the content are needed' };
       }
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && !d.isClosed && samePath(d.uri.fsPath, p.path));
-      if (!doc) throw { code: -32002, message: 'not open in the editor: ' + p.path };
+      if (!doc) {
+        try {
+          fs.mkdirSync(path.dirname(p.path), { recursive: true });
+          fs.writeFileSync(p.path, p.content);
+        } catch (e) {
+          throw { code: -32002, message: 'the editor could not write ' + p.path + ': ' + e.code };
+        }
+        return {};
+      }
+      const key = doc.uri.toString();
+      written.delete(key);
+      // The document's own line ends: a file with CRLF stays one, whatever the model wrote.
       const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
       const wanted = p.content.replace(/\r\n/g, '\n').replace(/\n/g, eol);
       if (doc.getText() !== wanted) {
@@ -551,6 +605,9 @@ function activate(context) {
         if (!(await vscode.workspace.applyEdit(edit))) throw { code: -32603, message: 'the editor did not take the text' };
       }
       if (doc.isDirty && !(await doc.save())) throw { code: -32603, message: 'the editor could not save ' + p.path };
+      // Saving may change the text again (format on save, a final line break): only a document
+      // that is still what was written is answered for with the agent's own text.
+      if (doc.getText() === wanted) written.set(key, { version: doc.version, content: p.content });
       return {};
     },
 
@@ -586,11 +643,14 @@ function activate(context) {
 
     /** `_lembas/show` with text: opened as a read-only document. HTML is opened as its text, never drawn. */
     async showText(p) {
-      const file = typeof p.path === 'string' && p.path ? path.resolve(workingDirectory(), p.path) : '';
+      // The file itself when the one on this machine holds exactly the text that was sent (the
+      // agent names it from its project's root, which may be above the session's folder);
+      // otherwise the text as sent.
+      const file = fileWithText(chat.sessionCwd || workingDirectory(), p.path, String(p.text));
       const line = Number.isInteger(p.line) && p.line > 0 ? p.line - 1 : 0;
       try {
         let uri;
-        if (file && fs.existsSync(file)) uri = vscode.Uri.file(file);
+        if (file) uri = vscode.Uri.file(file);
         else {
           // Not a file here: a document of the extension's own, which cannot be edited and so
           // never asks to be saved.
@@ -619,6 +679,7 @@ function activate(context) {
         onRequest: o.onRequest,
         writeTextFile: true,
         clientInfo: { name: 'llembas-vscode', version },
+        home: os.homedir(),
       }),
     cwd: workingDirectory,
     options: () => ({
@@ -669,7 +730,7 @@ function activate(context) {
   // ---- the chat ----
 
   function openFileAt(rawPath, line, soft) {
-    const resolved = path.isAbsolute(rawPath) ? rawPath : path.resolve(workingDirectory(), rawPath);
+    const resolved = path.isAbsolute(rawPath) ? rawPath : path.resolve((chat && chat.sessionCwd) || workingDirectory(), rawPath);
     if (soft && !fs.existsSync(resolved)) return undefined;
     const uri = vscode.Uri.file(resolved);
     const opts = { preview: true };
@@ -700,17 +761,21 @@ function activate(context) {
   }
 
   async function pickProjectFile(title, allowDirs) {
-    const files = (await searchProjectFiles('')).filter((f) => allowDirs || f.kind !== 'dir');
+    // The index answers a name, or part of one: with nothing typed it has only the files used lately.
+    const query = await vscode.window.showInputBox({ title, placeHolder: 'Part of the file\'s name' });
+    if (query === undefined || !query.trim()) return undefined;
+    const files = (await searchProjectFiles(query.trim())).filter((f) => allowDirs || f.kind !== 'dir');
     if (!files.length) {
-      vscode.window.showInformationMessage('LLeMbas: no files found in the project index.');
+      vscode.window.showInformationMessage(`LLeMbas: no file in this project matches "${query.trim()}".`);
       return undefined;
     }
+    if (files.length === 1) return files[0];
     const picked = await vscode.window.showQuickPick(
       files.map((f) => ({
         label: (f.kind === 'dir' ? '$(folder) ' : '$(file) ') + f.path + (f.kind === 'dir' ? '/' : ''),
         entry: f,
       })),
-      { title, placeHolder: 'Type to filter project files' },
+      { title, placeHolder: 'Choose a file' },
     );
     return picked ? picked.entry : undefined;
   }
@@ -1086,9 +1151,9 @@ function activate(context) {
       const agent = await chat.connect(true);
       if (!agent) throw new Error(chat.startError || 'the agent is not running');
       if (!agent.has('editor')) {
-        throw Object.assign(new Error('This LLeMbas CLI has no autocomplete yet. Update the CLI.'), { data: { reason: 'unsupported' } });
+        throw Object.assign(new Error('this LLeMbas CLI has no autocomplete yet. Update the CLI.'), { data: { reason: 'unsupported' } });
       }
-      return agent.request(method, params);
+      return agent.request(method, params, 60000);
     },
     notify: (method, params) => chat.notify(method, params),
     debounceMs: () => Number(config().get('complete.debounce')),
@@ -1097,20 +1162,20 @@ function activate(context) {
     length: () => String(config().get('complete.length') || 'auto'),
     instructions: () => String(config().get('complete.instructions') || ''),
     onRefusal(reason, message) {
-      if (reason === 'no_model' || reason === 'not_allowed') {
-        const text = reason === 'no_model' ? message || 'No autocomplete model is chosen.' : message || 'That model is not allowed for autocomplete.';
-        vscode.window.showInformationMessage('LLeMbas: ' + text, 'Choose a model').then((pick) => {
+      if (reason === 'no_model' || reason === 'not_allowed' || reason === 'unknown_model') {
+        const text = message || (reason === 'no_model' ? 'No autocomplete model is chosen.' : 'That model cannot be used for autocomplete.');
+        vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + text, 'Choose a model').then((pick) => {
           if (pick) guard(pickModel('autocomplete'));
         });
       } else if (reason === 'not_logged_in') {
-        vscode.window.showWarningMessage('LLeMbas: ' + (message || 'The LLeMbas CLI is not signed in.') + ' Sign in with `lembas login` in a terminal.');
+        vscode.window.showWarningMessage('LLeMbas: no suggestions: ' + chat.words({ message, data: { reason } }));
       } else {
-        vscode.window.showInformationMessage('LLeMbas: ' + (message || 'Autocomplete is not available here yet.'));
+        vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + (message || 'autocomplete is not available here yet.'));
       }
     },
     onError(message, manual) {
       output.appendLine('autocomplete: ' + message);
-      if (manual) vscode.window.showWarningMessage(say(message));
+      if (manual) vscode.window.showWarningMessage('LLeMbas: no suggestion: ' + message);
     },
   });
   function openSnippets(excludeDoc) {
@@ -1344,7 +1409,10 @@ function activate(context) {
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: 'untitled' }], proposals),
     vscode.workspace.onDidChangeTextDocument((ev) => proposals.documentChanged(ev)),
-    vscode.workspace.onDidCloseTextDocument((doc) => proposals.clear(doc)),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      proposals.clear(doc);
+      written.delete(doc.uri.toString());
+    }),
     vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach((e) => proposals.decorate(e))),
     vscode.window.onDidChangeActiveTextEditor((e) => {
       vscode.commands.executeCommand('setContext', 'llembas.hasProposal', !!(e && proposals.pending(e.document)));
