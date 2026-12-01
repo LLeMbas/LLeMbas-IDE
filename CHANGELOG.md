@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.0.0-beta.6] — 2026-12-01
+
 Both editors were checked method by method against the LLeMbas CLI (2.0.0-beta.17) and now run
 their tests against one stand-in agent that answers only as the CLI does — and against the CLI
 itself where its source is at hand.

@@ -275,7 +275,7 @@ llembas-ide uninstall     # remove it; --purge also removes your settings
 ```
 
 `update` runs the installed installer: it finds the newest release of the channel you are on (a
-beta stays with the betas), downloads it, checks it against the release's `SHA256SUMS`, and runs
+beta stays with the betas), downloads it, checks it against the release's `SHA256SUMS` — which must be signed with the LLeMbas release key, the one the LLeMbas CLI's installer checks — and runs
 the installer inside it. Running `install.sh` again does the same. Plugins that did not change
 are kept as they are, so an update only fetches what is new.
 

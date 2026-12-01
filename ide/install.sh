@@ -50,7 +50,9 @@ SLUG="${LLEMBAS_IDE_SLUG:-LLeMbas/LLeMbas-IDE}"
 # The key releases are signed with. Empty: releases of LLeMbas IDE are not signed yet, and a
 # release is checked against its own SHA256SUMS only. Set, a release without a good
 # SHA256SUMS.sig (ssh-keygen -Y sign, namespace lembas-release) is refused.
-PUBKEY="${LLEMBAS_IDE_PUBKEY:-}"
+# The key LLeMbas releases are signed with (the LLeMbas CLI's get.sh checks the same one). Set
+# LLEMBAS_IDE_PUBKEY to another key for a build of your own, or to nothing for an unsigned one.
+PUBKEY="${LLEMBAS_IDE_PUBKEY-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDSZO3Byow7R3ZpOH3MCvpPIga2pZBzhfX5wXfNP1cLa}"
 SIGN_NAMESPACE="lembas-release"
 CLI_GET="https://github.com/LLeMbas/LLeMbas-CLI/releases/latest/download/get.sh"
 NVIM_RELEASES="https://github.com/neovim/neovim/releases/download"
@@ -206,7 +208,7 @@ newest_tag() {
 check_signature() {
   local dir="$1"
   if [ -z "$PUBKEY" ]; then
-    note "checked against the release's SHA256SUMS (releases of LLeMbas IDE are not signed yet)"
+    note "checked against the release's SHA256SUMS only: LLEMBAS_IDE_PUBKEY is empty, so no signature is asked for"
     return 0
   fi
   need ssh-keygen "openssh-client; it checks the release's signature"
