@@ -626,6 +626,7 @@ install_from() {
     printf 'launcher=%s\n' "$launcher"
     printf 'init_sha=%s\n' "$(sha256_of "$src/ide/config/init.lua")"
     printf 'user_sha=%s\n' "$(sha256_of "$src/ide/user-init.lua")"
+    [ "$WITH_PARSERS" = 1 ] || printf 'parsers=off\n'
     if [ "$(uname -s)" = Linux ]; then
       printf 'desktop=%s\n' "$desktop"
       printf 'icon=%s\n' "$icon"

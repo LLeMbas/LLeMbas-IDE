@@ -206,6 +206,8 @@ update() {
   case "$(cat "$LIB/VERSION" 2>/dev/null)" in *-beta.*) channel=beta ;; esac
   args=(--prefix "$PREFIX" --channel "$channel")
   case "$(cat "$LIB/nvim-source" 2>/dev/null)" in own\ *) args+=(--nvim-bin "$(nvim_path)") ;; esac
+  # Left out on purpose at install, the grammars stay out.
+  [ "$(recorded parsers)" != off ] || args+=(--no-parsers)
   # The installed installer finds the newest release, checks it, and runs the installer inside it.
   exec bash "$LIB/ide/install.sh" "${args[@]}" "$@"
 }

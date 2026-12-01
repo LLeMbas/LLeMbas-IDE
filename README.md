@@ -1,6 +1,7 @@
 # LLeMbas IDE
 
-LLeMbas in your editor: a Neovim plugin, and a VS Code / VSCodium extension.
+LLeMbas in your editor: a Neovim plugin, a VS Code / VSCodium extension, and LLeMbas IDE, a
+complete Neovim editor with the plugin built in.
 
 Both are clients of the [LLeMbas CLI](https://github.com/LLeMbas/LLeMbas-CLI). The CLI is the agent:
 it holds the sign-in to your LLeMbas server, the models, the tools and the permissions. The editor
@@ -9,6 +10,24 @@ or a model is set in the editor.
 
 This is a beta. It needs LLeMbas CLI 2.0.0-beta.14 or newer, signed in (`lembas login <address>`).
 With an older CLI only the chat, asking about a selection and approvals work.
+
+## LLeMbas IDE: the whole editor, one script
+
+<!-- ide:begin -->
+A complete Neovim IDE with LLeMbas built in, installed for one user by one script: a pinned
+Neovim, a ready configuration (explorer, fuzzy finder, Treesitter, language servers, completion,
+git, sessions, key hints), the LLeMbas theme and the plugin below. It keeps its own directories
+and never touches a Neovim configuration of your own.
+
+```sh
+curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/latest/download/install.sh | bash
+llembas-ide
+```
+
+What it installs and where, the keys, how to make it yours, updating, removing and what leaves
+the machine: [`ide/README.md`](ide/README.md). The installer is [`ide/install.sh`](ide/install.sh);
+`scripts/test-ide.sh` tests it and `scripts/package-ide.sh` writes its release files.
+<!-- ide:end -->
 
 ## Neovim
 

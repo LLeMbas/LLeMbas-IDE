@@ -329,6 +329,7 @@ local function run()
   end)
 
   vim.g.llembas_ide_no_session = true
+  io.stdout:write("\n")
   for _, f in ipairs(failed) do io.stdout:write("FAIL " .. f .. "\n") end
   io.stdout:write(("ide-headless: %d passed, %d failed (Neovim %s, %s)\n"):format(passed, #failed, tostring(vim.version()),
     compiled and "compiled grammars" or "bundled grammars"))
