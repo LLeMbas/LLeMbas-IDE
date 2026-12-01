@@ -6,6 +6,16 @@ local M = {}
 
 M.compiled = false
 
+--- A grammar, and the file types it colours beside the one of its own name.
+M.filetypes = {
+  bash = { "sh" },
+  tsx = { "typescriptreact" },
+  javascript = { "javascriptreact" },
+  vimdoc = { "help" },
+  json = { "jsonc" },
+  html = { "xhtml" },
+}
+
 local function parsers_dir()
   local dir = require("llembas_ide").prefix .. "/site/pack/llembas/start/llembas-parsers/parser"
   return vim.fn.isdirectory(dir) == 1 and dir or nil
@@ -19,6 +29,13 @@ function M.setup()
     local ok = pcall(vim.cmd.packadd, "nvim-treesitter")
     if ok and pcall(require, "nvim-treesitter.query_predicates") then
       M.compiled = true
+      -- File types whose name is not their grammar's. nvim-treesitter names these when it starts
+      -- up; its start-up is off here, so they are named here, for the grammars that are compiled.
+      local has = {}
+      for _, lang in ipairs(M.languages()) do has[lang] = true end
+      for lang, fts in pairs(M.filetypes) do
+        if has[lang] then pcall(vim.treesitter.language.register, lang, fts) end
+      end
     else
       table.insert(require("llembas_ide").problems, "treesitter: grammars are compiled but nvim-treesitter's queries are missing")
     end

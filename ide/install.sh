@@ -73,6 +73,7 @@ DRY=0
 TMP=""
 STAGE=""
 OLD=""
+MADE=""
 SWAPPED=()
 PLACED=()
 DONE=0
@@ -122,6 +123,11 @@ cleanup() {
   # A prefix this run made and left empty goes again.
   if [ -n "$PREFIX" ] && [ -d "$PREFIX" ] && [ "$DONE" != 1 ]; then
     rmdir "$PREFIX/site/pack" "$PREFIX/site" "$PREFIX" 2>/dev/null || true
+    if [ ! -d "$PREFIX" ] && [ -n "${MADE:-}" ]; then
+      while IFS= read -r made; do
+        [ -z "$made" ] || rmdir "$made" 2>/dev/null || break
+      done <<<"$MADE"
+    fi
   fi
   exit "$status"
 }
@@ -587,6 +593,14 @@ install_from() {
     say "LLeMbas IDE $version (dry run: nothing is downloaded or written)"
   else
     say "LLeMbas IDE $version"
+    # The directories above the prefix that are not there yet: made now, and taken away again,
+    # deepest first, if this run ends with nothing installed.
+    MADE=""
+    up="$(dirname "$PREFIX")"
+    while [ ! -d "$up" ] && [ "$up" != / ] && [ "$up" != . ]; do
+      MADE="$MADE$up"$'\n'
+      up="$(dirname "$up")"
+    done
     mkdir -p "$PREFIX"
     TMP="$(mktemp -d)"
     STAGE="$(mktemp -d "$PREFIX/.staging.XXXXXX")"

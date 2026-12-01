@@ -85,6 +85,13 @@ itself where its source is at hand.
   - Everything is built in a staging directory and started there once before it replaces what is installed; a failure leaves things exactly as they were. `--dry-run` prints every action.
   - `scripts/test-ide.sh` tests it; `scripts/package-ide.sh` writes the release files (`install.sh`, `llembas-ide-<version>.tar.gz`, `SHA256SUMS`).
 
+### Fixed (LLeMbas IDE)
+
+- Shell scripts and TSX files are coloured by their compiled grammars: a file type whose name is
+  not its grammar's (`sh`, `typescriptreact`, `javascriptreact`, `jsonc`) had none started for it.
+- An install that is refused leaves nothing behind, not even the empty directories above its
+  prefix, and a release address that is not `https://` is refused in words.
+
 ## [1.0.0-beta.5] — 2026-11-27
 
 ### Fixed (VS Code / VSCodium)
