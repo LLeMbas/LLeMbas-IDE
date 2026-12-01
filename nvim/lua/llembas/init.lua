@@ -25,6 +25,14 @@ M.MIN_CLI = "2.0.0-beta.16"
 --- How long the agent has to answer `initialize`.
 M.START_TIMEOUT_MS = 10000
 
+--- The oldest version of this plugin the signed-in server works with, as the CLI's hello passes it
+--- on, or nil. The one place that knows where the field is.
+function M._min_client(init_result)
+  local lembas = type(init_result) == "table" and type(init_result._meta) == "table" and init_result._meta.lembas or nil
+  local v = type(lembas) == "table" and lembas.min_client or nil
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
 --- A progress object of the CLI (`phase` and its data) as the few words the panel shows, or nil.
 function M._progress_text(pr)
   if type(pr) ~= "table" or type(pr.phase) ~= "string" then return nil end
@@ -74,8 +82,9 @@ local WORDS = {
   not_found = "The LLeMbas CLI was not found: `%s` is not a program this editor can start. Install the CLI, or set `cmd` in require(\"llembas\").setup({}) to its full path.",
   cli_too_old = "LLeMbas CLI %s is older than this needs (%s or newer), so parts of it will not work. Update the CLI: lembas update",
   no_answer = "The LLeMbas CLI did not answer within %d seconds.",
-  not_logged_in = "The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.",
-  signed_out = "The server no longer accepts this computer's sign-in. Run `lembas login <server>` in a terminal, then try again.",
+  not_logged_in = "The LLeMbas CLI is not signed in to a server. Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal), then try again.",
+  signed_out = "The server no longer accepts this computer's sign-in. Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal), then try again.",
+  client_too_old_for_server = "This plugin (%s) is older than your LLeMbas server asks for (%s or newer); the server may refuse parts of it. Update the plugin.",
   -- These begin the sentence; what the CLI said follows.
   unreachable = "The LLeMbas server cannot be reached",
   timeout = "The LLeMbas server did not answer in time",
@@ -110,6 +119,9 @@ M.config = {
   model = nil,                            -- the model a session starts on (the CLI's own when nil)
   show_thoughts = false,                  -- the model's thinking in the transcript
   send_open_file = true,                  -- a prompt names the file you are in
+  login = {
+    ca = nil,                             -- a file with the certificate authority of a server that has a private one
+  },
   complete = {
     auto = true,                          -- suggest as you type (needs an autocomplete model on the server)
     debounce_ms = 250,                    -- how long you must pause before a suggestion is asked for
@@ -687,6 +699,13 @@ local function connect(cb, quiet)
     S.caps = {}
     for _, c in ipairs((((r or {})._meta or {}).lembas or {}).capabilities or {}) do S.caps[c] = true end
     S.cli = type((r or {}).agentInfo) == "table" and r.agentInfo.version or nil
+    -- The signed-in server's own minimum for this plugin, when the CLI passes one on.
+    local min = M._min_client(r)
+    if min and M.compare_versions(M.version, min) == -1 and S.said_min ~= min then
+      S.said_min = min
+      local text = WORDS.client_too_old_for_server:format(M.version, min)
+      if chat.is_open() then note(text, "warn") else vim.notify("LLeMbas: " .. text, vim.log.levels.WARN) end
+    end
     -- An older CLI is said once per agent, in the chat when it is open and as a message otherwise.
     if S.cli and M.compare_versions(S.cli, M.MIN_CLI) == -1 then
       local text = WORDS.cli_too_old:format(S.cli, M.MIN_CLI)
@@ -1490,6 +1509,8 @@ function M.help()
     "  :LLeMbasCompact          Compact session context",
     "  :LLeMbasStop             Stop running turn",
     "  :LLeMbasStatus           Show agent & autocomplete status",
+    "  :LLeMbasLogin [address]  Sign this computer in to a server",
+    "  :LLeMbasLogout           Sign it out",
     "  :LLeMbasRestart          Stop the agent (starts again when needed)",
     "  :LLeMbasLog              What the agent wrote on stderr",
     "",
@@ -1559,12 +1580,16 @@ M.version = read_repo_version()
 M._state = S -- for the tests
 M._words = WORDS
 M._say = words
+M._command = agent_command
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   group = vim.api.nvim_create_augroup("llembas", { clear = true }),
   -- The agent ends with the editor: its input closes, it is told to stop, and Neovim's own exit
   -- closes the pipe of any that is slow, at which the CLI ends by itself.
-  callback = function() if S.conn then S.conn:stop() end end,
+  callback = function()
+    if S.conn then S.conn:stop() end
+    pcall(function() require("llembas.login").cancel() end)
+  end,
 })
 vim.api.nvim_create_autocmd({ "FileChangedShellPost", "BufReadPost" }, {
   group = "llembas",

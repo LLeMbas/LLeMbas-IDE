@@ -42,6 +42,8 @@ Environment:
   FAKE_AGENT_LOGIN=none    this computer is not logged in to a server
   FAKE_AGENT_AUTOCOMPLETE  the saved autocomplete model; "none": nobody has chosen one
   FAKE_AGENT_HANG=<method> that request is never answered
+  FAKE_AGENT_MIN_CLIENT    `_meta.lembas.min_client` of the hello: the oldest version of this client
+                           the signed-in server works with
 """
 import base64
 import hashlib
@@ -759,7 +761,8 @@ def handle(msg):
             "authMethods": [],
             "agentInfo": {"name": "LLeMbas CLI", "version": VERSION},
             "_meta": {"lembas": {"protocol": 3, "harness_spec": "3.11.0" if HAS_EDITOR else "3.10.0", "limits": None, "connection": None,
-                                 "capabilities": capabilities}}})
+                                 "capabilities": capabilities,
+                                 **({"min_client": os.environ["FAKE_AGENT_MIN_CLIENT"]} if os.environ.get("FAKE_AGENT_MIN_CLIENT") else {})}}})
     if method == "authenticate":
         return result(msg, {})
     if method == "session/new":

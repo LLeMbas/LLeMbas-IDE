@@ -769,7 +769,7 @@ vim.env.FAKE_AGENT_LOGIN = "none"
 vim.cmd("LLeMbasNew")
 type_and_send("hello?")
 check("not signed in: the chat says to run lembas login, and is not left working",
-  wait(function() return has("The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.") end)
+  wait(function() return has("The LLeMbas CLI is not signed in to a server. Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal), then try again.") end)
   and idle() and L._state.session == nil, chat.text())
 check("not signed in: said once, without a second sentence about the session", select(2, chat.text():gsub("not signed in", "")) == 1 and not has("No session"))
 said_msgs = {}
@@ -779,10 +779,10 @@ vim.api.nvim_win_set_cursor(0, { 1, 10 })
 C.reset()
 C.request(true)
 check("not signed in: a suggestion asked for says the same, and nothing about choosing a model",
-  wait(function() return was_said("is not signed in to a server. Run `lembas login <server>`") end) and not was_said("AutocompleteModel"), vim.inspect(said_msgs))
+  wait(function() return was_said("is not signed in to a server. Sign in with :LLeMbasLogin") end) and not was_said("AutocompleteModel"), vim.inspect(said_msgs))
 said_msgs = {}
 vim.cmd("LLeMbasEdit make it better")
-check("not signed in: a rewrite says the same", wait(function() return was_said("is not signed in to a server. Run `lembas login <server>`") end), vim.inspect(said_msgs))
+check("not signed in: a rewrite says the same", wait(function() return was_said("is not signed in to a server. Sign in with :LLeMbasLogin") end), vim.inspect(said_msgs))
 vim.cmd("LLeMbasMainModel")
 check("not signed in: so does choosing a model", wait(function() return select(2, table.concat(said_msgs, "|"):gsub("is not signed in", "")) >= 2 end), vim.inspect(said_msgs))
 vim.ui.input = function(_, cb) cb("other") end
@@ -796,6 +796,101 @@ vim.api.nvim_set_current_win(vim.fn.bufwinid(chat.ibuf))
 type_and_send("signed in now")
 check("not signed in: after the sign-in the next message is answered", idle() and has("signed in now\n\n## LLeMbas\n\nHello there."), chat.text())
 note_pid()
+
+-- Signing in and out from the editor, with a stand-in `lembas` that writes the CLI's own events.
+local lembas = repo .. "/tests/fake_lembas.py"
+local state_file = tmp .. "/login-state.json"
+local login_log = tmp .. "/lembas.log"
+vim.env.FAKE_LEMBAS_STATE = state_file
+vim.env.FAKE_LEMBAS_LOG = login_log
+local function command_lines()
+  local out = {}
+  for _, line in ipairs(vim.fn.filereadable(login_log) == 1 and vim.fn.readfile(login_log) or {}) do out[#out + 1] = vim.json.decode(line) end
+  return out
+end
+local Login = require("llembas.login")
+L.setup({ cmd = { lembas, "serve", "--stdio" } })
+vim.cmd("LLeMbasNew")
+vim.api.nvim_set_current_win(vim.fn.bufwinid(chat.ibuf))
+type_and_send("before the sign-in")
+check("sign in: before it, the chat says how to sign in from here",
+  wait(function() return has("Sign in with :LLeMbasLogin") end) and idle(), chat.text())
+opened = nil
+vim.ui.input = function(o, cb) asked = { input = o.prompt }; cb("ai.example.org") end
+asked = nil
+vim.cmd("LLeMbasLogin")
+check("sign in: the address is asked for, the code is shown and the approval page is opened",
+  wait(function() return has("approve the code WAYB-READ at https://ai.example.org/device") end)
+  and asked.input == "LLeMbas server address: " and wait(function() return opened == "https://ai.example.org/device?code=WAYB-READ" end), chat.text())
+check("sign in: when it is approved the chat says so", wait(function() return has("Signed in to https://ai.example.org (3 models).") end), chat.text())
+check("sign in: the CLI was run as a command line of its own, never through a shell",
+  vim.deep_equal(command_lines()[#command_lines()], { "login", "--json", "ai.example.org" }), vim.inspect(command_lines()))
+type_and_send("after the sign-in")
+check("sign in: the panel works at once, without starting the editor again", idle() and has("after the sign-in\n\n## LLeMbas\n\nHello there."), chat.text())
+note_pid()
+-- Another server: whose sign-in it replaces is said, and nothing happens without a yes.
+asked = nil
+vim.ui.select = function(items, opts, cb) asked = { items = items, opts = opts }; cb(items[1]) end
+local n_lines = #command_lines()
+vim.cmd("LLeMbasLogin other.example.org --ca " .. tmp .. "/ca.pem")
+check("sign in: another server replaces the one sign-in the computer has — said, with Cancel first",
+  wait(function() return asked ~= nil end) and asked.opts.prompt:find("signed in to https://ai.example.org", 1, true) ~= nil
+  and asked.opts.prompt:find("the terminal and the linked service use it too", 1, true) ~= nil
+  and asked.items[1].label == "Cancel" and asked.items[2].label == "Sign in to other.example.org (replaces the sign-in to https://ai.example.org)", vim.inspect(asked))
+vim.wait(150)
+check("sign in: cancelled there, nothing is run", #command_lines() == n_lines + 1 and vim.json.decode(table.concat(vim.fn.readfile(state_file))).base_url == "https://ai.example.org")
+vim.ui.select = function(items, _, cb) cb(items[2]) end
+vim.cmd("LLeMbasLogin other.example.org --ca " .. tmp .. "/ca.pem")
+check("sign in: confirmed, the certificate file goes with it",
+  wait(function() return has("Signed in to https://other.example.org") end)
+  and vim.deep_equal(command_lines()[#command_lines()], { "login", "--json", "other.example.org", "--ca", tmp .. "/ca.pem" }), vim.inspect(command_lines()))
+-- Failures, in the same words as everything else.
+vim.cmd("LLeMbasLogin unreachable.example.org")
+check("sign in: a server that cannot be reached is said in the shared words, with the CLI's own after them",
+  wait(function() return has("Not signed in: The LLeMbas server cannot be reached: https://unreachable.example.org could not be reached") end), chat.text())
+vim.cmd("LLeMbasLogin plain-unreachable.example.org")
+check("sign in: an error without a code is said as the CLI said it",
+  wait(function() return has("Not signed in: https://plain-unreachable.example.org could not be reached") end), chat.text())
+vim.cmd("LLeMbasLogin expires.example.org")
+check("sign in: a code that runs out ends the wait, in words",
+  wait(function() return has("Not signed in: The LLeMbas server did not answer in time: the code ran out before it was approved") end), chat.text())
+vim.cmd("LLeMbasLogin slow.example.org")
+wait(function() return has("https://slow.example.org/device") end)
+check("sign in: one that waits can be cancelled, and the program is ended",
+  Login.running() and Login.cancel() and wait(function() return has("Signing in was cancelled.") and not Login.running() end), chat.text())
+check("sign in: none of that replaced the sign-in there was", vim.json.decode(table.concat(vim.fn.readfile(state_file))).base_url == "https://other.example.org")
+-- Signing out.
+vim.ui.select = function(items, opts, cb) asked = { items = items, opts = opts }; cb(items[2]) end
+vim.cmd("LLeMbasLogout")
+check("sign out: asked first, saying who else it signs out; then done, and said in the CLI's words",
+  wait(function() return has("Signed out of example; its connection is removed.") end)
+  and asked.opts.prompt:find("Sign this computer out of https://other.example.org? The terminal and the linked service use the same sign-in.", 1, true) ~= nil
+  and asked.items[1].label == "Cancel" and vim.fn.filereadable(state_file) == 0, chat.text())
+said_msgs = {}
+vim.cmd("LLeMbasLogout")
+check("sign out: with nobody signed in, that is what is said", wait(function() return was_said("this computer is not signed in to a server") end), vim.inspect(said_msgs))
+vim.env.FAKE_LEMBAS_STATE = nil
+vim.env.FAKE_LEMBAS_LOG = nil
+
+-- A server that asks for a newer plugin: said once, and the plugin goes on working.
+vim.env.FAKE_AGENT_MIN_CLIENT = "99.0.0"
+L.setup({ cmd = { "python3", fake } })
+vim.cmd("LLeMbasNew")
+vim.api.nvim_set_current_win(vim.fn.bufwinid(chat.ibuf))
+type_and_send("old plugin")
+check("min client: a server that asks for a newer plugin is said with both versions, and the turn still runs",
+  idle() and has("This plugin (" .. version .. ") is older than your LLeMbas server asks for (99.0.0 or newer)") and has("old plugin\n\n## LLeMbas\n\nHello there."), chat.text())
+vim.cmd("LLeMbasRestart")
+type_and_send("again")
+check("min client: said once, not at every start of the agent", idle() and select(2, chat.text():gsub("is older than your LLeMbas server asks for", "")) == 1, chat.text())
+note_pid()
+vim.env.FAKE_AGENT_MIN_CLIENT = "0.9.0"
+vim.cmd("LLeMbasNew")
+type_and_send("new enough")
+check("min client: a plugin that is new enough hears nothing", idle() and not has("is older than your LLeMbas server"), chat.text())
+note_pid()
+vim.env.FAKE_AGENT_MIN_CLIENT = nil
+check("min client: the field is read in one place", L._min_client({ _meta = { lembas = { min_client = "1.2.3" } } }) == "1.2.3" and L._min_client({}) == nil)
 
 -- A command that does not exist is said, not thrown, and says what to do.
 L.setup({ cmd = { "llembas-no-such-command" } })
@@ -880,7 +975,7 @@ else
   vim.api.nvim_set_current_win(vim.fn.bufwinid(chat.ibuf))
   type_and_send("hello, real CLI")
   check("real CLI: not signed in ends in the instruction to sign in, not in a stack trace or a wait",
-    wait(function() return has("The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.") end, 40000)
+    wait(function() return has("The LLeMbas CLI is not signed in to a server. Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal), then try again.") end, 40000)
     and idle() and not has("at <anonymous>") and not has("No session"), chat.text())
   said_msgs = {}
   asked = nil
@@ -908,13 +1003,13 @@ else
   vim.api.nvim_set_current_win(vim.fn.bufwinid(obuf))
   C.reset()
   C.request(true)
-  check("real CLI: a suggestion asked for says to sign in", wait(function() return was_said("Run `lembas login <server>`") end, 20000), vim.inspect(said_msgs))
+  check("real CLI: a suggestion asked for says to sign in", wait(function() return was_said("Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal)") end, 20000), vim.inspect(said_msgs))
   said_msgs = {}
   vim.cmd("LLeMbasEdit make it better")
-  check("real CLI: so does a rewrite", wait(function() return was_said("Run `lembas login <server>`") end, 20000), vim.inspect(said_msgs))
+  check("real CLI: so does a rewrite", wait(function() return was_said("Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal)") end, 20000), vim.inspect(said_msgs))
   said_msgs = {}
   vim.cmd("LLeMbasMainModel ?")
-  check("real CLI: and the model settings", wait(function() return was_said("Run `lembas login <server>`") end, 20000), vim.inspect(said_msgs))
+  check("real CLI: and the model settings", wait(function() return was_said("Sign in with :LLeMbasLogin (or `lembas login <server>` in a terminal)") end, 20000), vim.inspect(said_msgs))
   local rpid = L._state.conn and L._state.conn.proc.pid
   vim.cmd("LLeMbasRestart")
   check("real CLI: it ends when the plugin lets go of it", wait(function() return not alive(rpid) end, 7000))
