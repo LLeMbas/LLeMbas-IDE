@@ -1,0 +1,23 @@
+-- Your own settings for LLeMbas IDE. This file is yours: an update never touches it.
+-- It is loaded last, so anything set here wins. Open it from the IDE with <Space>iu.
+--
+-- Options:
+--   vim.opt.relativenumber = true
+--   vim.opt.wrap = true
+--   vim.o.background = "light"                 -- the light theme (shire); "dark" is moria
+--
+-- Keys:
+--   vim.keymap.set("n", "<Leader>W", "<Cmd>wall<CR>", { desc = "Save everything" })
+--
+-- LLeMbas (the plugin's own settings; see :help llembas-setup):
+--   require("llembas").setup({ position = "bottom", complete = { auto = false } })
+--
+-- Icons, when your terminal's font is a Nerd Font:
+--   require("mini.icons").setup({ style = "glyph" })
+--
+-- Another language server that is on your PATH (Neovim 0.11 or newer):
+--   vim.lsp.enable("zls")
+--
+-- Your own plugins: put each in ~/.config/llembas-ide/pack/user/start/<name>/ (git clone it
+-- there yourself) and set it up here. The IDE never installs or updates them.
+--   require("some_plugin").setup({})
