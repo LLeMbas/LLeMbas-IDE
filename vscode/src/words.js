@@ -10,8 +10,10 @@ const WORDS = {
     `The LLeMbas CLI was not found: \`${command}\` is not a program this editor can start. Install the CLI, or set "LLeMbas: Command" (llembas.command) to its full path.`,
   cli_too_old: (has, needs) => `LLeMbas CLI ${has} is older than this needs (${needs} or newer), so parts of it will not work. Update the CLI: lembas update`,
   no_answer: (seconds) => `The LLeMbas CLI did not answer within ${seconds} seconds.`,
-  not_logged_in: 'The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.',
-  signed_out: "The server no longer accepts this computer's sign-in. Run `lembas login <server>` in a terminal, then try again.",
+  not_logged_in: 'The LLeMbas CLI is not signed in to a server. Sign in with the command "LLeMbas: Sign In" (or `lembas login <server>` in a terminal), then try again.',
+  signed_out: 'The server no longer accepts this computer\'s sign-in. Sign in with the command "LLeMbas: Sign In" (or `lembas login <server>` in a terminal), then try again.',
+  client_too_old_for_server: (has, needs) =>
+    `This extension (${has}) is older than your LLeMbas server asks for (${needs} or newer); the server may refuse parts of it. Update the extension.`,
   // These begin the sentence; what the CLI said follows.
   unreachable: 'The LLeMbas server cannot be reached',
   timeout: 'The LLeMbas server did not answer in time',
@@ -47,6 +49,15 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/**
+ * The oldest version of this extension the signed-in server works with, as the CLI's hello
+ * passes it on, or ''. The one place that knows where the field is.
+ */
+function minClient(initResult) {
+  const lembas = initResult && initResult._meta && initResult._meta.lembas;
+  return lembas && typeof lembas.min_client === 'string' ? lembas.min_client : '';
+}
+
 /** The code of a failure, where the CLI gives one (`data.reason`, `data.code`, or `code` of a turn's error). */
 function codeOf(e) {
   if (!e || typeof e !== 'object') return '';
@@ -80,4 +91,4 @@ function say(e) {
   return WORDS[code] + ': ' + said;
 }
 
-module.exports = { MIN_CLI, WORDS, compareVersions, codeOf, notSignedIn, say };
+module.exports = { MIN_CLI, WORDS, compareVersions, codeOf, notSignedIn, say, minClient };

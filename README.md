@@ -7,8 +7,18 @@ it holds the sign-in to your LLeMbas server, the models, the tools and the permi
 starts `lembas serve --stdio` and talks to it over the Agent Client Protocol. Nothing about a server
 or a model is set in the editor.
 
-This is a beta. It needs LLeMbas CLI 2.0.0-beta.14 or newer, signed in (`lembas login <address>`).
-With an older CLI only the chat, asking about a selection and approvals work.
+This is a beta. It needs LLeMbas CLI 2.0.0-beta.16 or newer on the same computer. With an older CLI
+the editor says so once, with how to update it (`lembas update`), and what that CLI lacks is off.
+
+The CLI has to be signed in to your LLeMbas server. You can do that from the editor —
+`:LLeMbasLogin` in Neovim, *LLeMbas: Sign In* in VS Code — or in a terminal with
+`lembas login <address>`. It is the same sign-in either way: **the CLI keeps one for the whole
+computer**, which the terminal and the linked service use too, so signing in to another server from
+the editor replaces it (the editor says whose it replaces and asks first).
+
+If the editor does not find `lembas` (an editor started from the desktop does not always have your
+shell's `PATH`) it also looks in `~/.local/bin`, where the CLI's installer puts it; anywhere else,
+set the command to the program's full path (`cmd` in Neovim's `setup`, *LLeMbas: Command* in VS Code).
 
 ## Neovim
 
@@ -23,12 +33,14 @@ lazy.nvim:
   config = function(plugin)
     vim.opt.rtp:append(plugin.dir .. "/nvim")
     vim.cmd("runtime plugin/llembas.lua")
+    vim.cmd("silent! helptags " .. plugin.dir .. "/nvim/doc")  -- so that :help llembas works
     require("llembas").setup({})
   end,
 }
 ```
 
-vim-plug: `Plug 'LLeMbas/LLeMbas-IDE', { 'branch': 'dev', 'rtp': 'nvim' }`
+vim-plug: `Plug 'LLeMbas/LLeMbas-IDE', { 'branch': 'dev', 'rtp': 'nvim' }` (it makes the help tags itself).
+By hand: add the checkout's `nvim` folder to `runtimepath` and run `:helptags <checkout>/nvim/doc` once.
 
 | Command | What it does |
 |---|---|
@@ -46,7 +58,7 @@ vim-plug: `Plug 'LLeMbas/LLeMbas-IDE', { 'branch': 'dev', 'rtp': 'nvim' }`
 | `:LLeMbasAutocompleteInstructions [text\|-]` | set or clear custom instructions sent with autocomplete |
 | `:LLeMbasAutocompleteModel[!] [model]` | the model that writes suggestions (`!`: this editor only; `-`: back to default) |
 | `:LLeMbasMainModel [model]` | the model for chat and rewriting, saved in your account (`?` shows both) |
-| `:LLeMbasFiles[!] [query]` | search project index and insert `@path` (`!`: open file in editor) |
+| `:LLeMbasFiles[!] [name]` | find a project file by part of its name and insert `@path` (`!`: open it); asks for the name when none is given |
 | `:LLeMbasOpenFile [query]` | open a file from the project index |
 | `:LLeMbasCommands` | pick a session `/command` or skill |
 | `:LLeMbasSessions` | list and resume a previous session with its history |
@@ -57,6 +69,10 @@ vim-plug: `Plug 'LLeMbas/LLeMbas-IDE', { 'branch': 'dev', 'rtp': 'nvim' }`
 | `:LLeMbasNew[!]` | start a new session (`!` ends a hung turn) |
 | `:LLeMbasMode [mode]` | change the mode (works live mid-turn) |
 | `:LLeMbasModel [model]` | pick or change the session's model |
+| `:LLeMbasLogin [address] [--ca file]` | sign this computer in to a LLeMbas server: shows the code, opens the approval page (`:LLeMbasLoginCancel` stops waiting) |
+| `:LLeMbasLogout` | sign this computer out (the terminal and the linked service with it) |
+| `:LLeMbasRestart` | stop the agent; it starts again when it is needed |
+| `:LLeMbasLog` | what the agent wrote on stderr (why it stopped, when it did) |
 | `:LLeMbasStatus`, `:LLeMbasHelp` | floating status overview / commands & keys card |
 
 In the prompt: `<CR>` (normal mode) or `<C-s>` sends (or steers mid-turn), `<C-c>` stops the turn, `<C-x><C-f>` inserts `@file`, `<C-x><C-o>` inserts `/command`, `q` closes, `g?` opens help.
@@ -83,10 +99,19 @@ media. Commands, keys, and settings: [`vscode/README.md`](vscode/README.md).
 
 ## Tests
 
-`scripts/test-nvim.sh` runs the plugin headless against a stand-in agent (needs `nvim` and `python3`).
+`scripts/test-nvim.sh` runs the plugin headless (needs `nvim` 0.10+ and `python3`).
+`scripts/test-vscode.sh` runs the extension's parts that need no editor, and checks the package and
+the `vscode` API it uses against the version it says it needs (Node 18 or newer and `python3`). It
+does not start VS Code.
 
-`scripts/test-vscode.sh` runs the extension's parts that need no editor against a stand-in agent of
-its own, and checks the package (needs Node 18 or newer and `python3`). It does not start VS Code.
+Both run against the same stand-in agent, `tests/fake_agent.py`, which answers only in the shapes
+the LLeMbas CLI answers in and checks what it is sent as the CLI does; `tests/fake_lembas.py` stands
+in for `lembas login` and `lembas logout`. When the CLI's source is at hand — a `LLeMbas-CLI`
+checkout beside this repository, or wherever `LEMBAS_CLI_SOURCE` points, with its dependencies
+installed and `bun` on the `PATH` — both suites also start the CLI itself, with a home of its own
+(`LEMBAS_HOME`), so that it is never signed in and never touches your sessions: the hello, what
+needs no sign-in, and that "not signed in" ends in an instruction. Without it they say that they
+skipped that part (`LEMBAS_SKIP_REAL_CLI=1` skips it on purpose).
 
 ## Licence
 

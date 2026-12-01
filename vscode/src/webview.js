@@ -42,7 +42,7 @@ function chatHtml(o) {
   <div class="bar-top">
     <div class="brand">
       ${brandImg}
-      <span id="conn-dot" class="dot" title="Agent status" aria-hidden="true"></span>
+      <span id="conn-dot" class="dot" title="Agent status" role="img" aria-label="Agent status"></span>
       <span id="session-title" class="brand-title">LLeMbas</span>
     </div>
     <div class="bar-btns">
@@ -94,7 +94,8 @@ function chatHtml(o) {
 </section>
 <div id="team-bar" class="team-bar" hidden aria-live="polite"></div>
 </div>
-<main id="log" aria-live="polite">
+<div id="announce" class="sr-only" role="status" aria-live="polite"></div>
+<main id="log" aria-label="Conversation" tabindex="-1">
   <section id="empty" class="empty">
     <div class="hero">
       ${heroImg}
@@ -115,13 +116,13 @@ function chatHtml(o) {
   </section>
 </main>
 <footer>
-  <div id="popup" class="popup" hidden role="listbox" aria-label="Suggestions"></div>
+  <div id="popup" class="popup" hidden role="listbox" aria-label="Files and commands"></div>
   <div id="attached" class="attached" hidden>
     <span id="attached-label" class="attached-label"></span>
     <button id="detach" type="button" class="plain" title="Do not send the selection" aria-label="Do not send the selection">×</button>
   </div>
   <div class="composer">
-    <textarea id="prompt" rows="3" placeholder="Ask LLeMbas (@file, /command, Enter sends, Shift+Enter newline)" aria-label="Message"></textarea>
+    <textarea id="prompt" rows="3" placeholder="Ask LLeMbas (@file, /command, Enter sends, Shift+Enter newline)" aria-label="Message to LLeMbas" aria-controls="popup" aria-autocomplete="list"></textarea>
     <div class="send">
       <div class="left-controls">
         <button id="add-file" type="button" class="second" title="Add a file from the project index (@file)">@ File</button>

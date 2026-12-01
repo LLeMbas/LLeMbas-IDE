@@ -55,7 +55,9 @@
       { "command": "llembas.modelSettings", "title": "Models (Autocomplete and Main)", "category": "LLeMbas" },
       { "command": "llembas.chooseAutocompleteModel", "title": "Choose the Autocomplete Model", "category": "LLeMbas" },
       { "command": "llembas.chooseMainModel", "title": "Choose the Main Model", "category": "LLeMbas" },
-      { "command": "llembas.restart", "title": "Stop the Agent (It Starts Again When Needed)", "category": "LLeMbas" }
+      { "command": "llembas.restart", "title": "Stop the Agent (It Starts Again When Needed)", "category": "LLeMbas" },
+      { "command": "llembas.signIn", "title": "Sign In", "category": "LLeMbas" },
+      { "command": "llembas.signOut", "title": "Sign Out", "category": "LLeMbas" }
     ],
     "keybindings": [
       { "command": "llembas.open", "key": "ctrl+alt+l", "mac": "cmd+alt+l" },
@@ -78,7 +80,8 @@
         { "command": "llembas.resumeSession", "when": "view == llembas.chat", "group": "llembas@2" },
         { "command": "llembas.openFile", "when": "view == llembas.chat", "group": "llembas@3" },
         { "command": "llembas.modelSettings", "when": "view == llembas.chat", "group": "llembas@4" },
-        { "command": "llembas.restart", "when": "view == llembas.chat", "group": "llembas@5" }
+        { "command": "llembas.restart", "when": "view == llembas.chat", "group": "llembas@5" },
+        { "command": "llembas.signIn", "when": "view == llembas.chat", "group": "llembas@6" }
       ],
       "commandPalette": [
         { "command": "llembas.acceptChange", "when": "llembas.hasProposal" },
@@ -96,6 +99,12 @@
           "default": "lembas",
           "scope": "machine",
           "markdownDescription": "The LLeMbas CLI: `lembas` when it is on your `PATH`, or the full path of the program. It is started as `lembas serve --stdio`. This is the only thing set here: the server, the sign-in, the models and the permissions are the CLI's own."
+        },
+        "llembas.login.caFile": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "A file with the certificate authority of a LLeMbas server that has a private one. Used by \"LLeMbas: Sign In\" only; with it, signing in is always a new sign-in. Empty: the system's own certificates."
         },
         "llembas.chat.sendEditorContext": {
           "type": "boolean",

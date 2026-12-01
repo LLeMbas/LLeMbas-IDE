@@ -45,7 +45,11 @@
         var raw = String(n.v || '');
         var isRef = FILE_REF_RE.test(raw.trim());
         var code = el(doc, 'code', isRef ? 'file-ref' : '', raw);
-        if (isRef) code.setAttribute('title', 'Open ' + raw.trim());
+        if (isRef) {
+          code.setAttribute('title', 'Open ' + raw.trim());
+          code.setAttribute('role', 'link');
+          code.setAttribute('tabindex', '0');
+        }
         parent.appendChild(code);
       } else if (n.t === 'b' || n.t === 'i' || n.t === 'del') {
         var e = doc.createElement(n.t === 'b' ? 'strong' : n.t === 'i' ? 'em' : 'del');
@@ -204,7 +208,12 @@
       root.appendChild(details);
     } else if (item.kind === 'note') {
       if (item.level === 'error' || item.level === 'warn') root.className += ' ' + item.level;
-      root.textContent = String(item.text);
+      root.appendChild(el(doc, 'span', 'note-text', String(item.text)));
+      if (item.action === 'signIn') {
+        root.appendChild(button(doc, 'Sign in', 'mini note-action', function () {
+          post({ type: 'signIn' });
+        }));
+      }
     } else if (item.kind === 'tool') {
       var stCls = item.denied ? 'denied' : item.status === 'failed' ? 'failed' : item.status === 'completed' ? 'completed' : 'running';
       root.className += ' ' + stCls;
@@ -316,16 +325,23 @@
                   if (idx >= 0) {
                     chosen[qi].splice(idx, 1);
                     b.className = 'second q-opt';
+                    b.setAttribute('aria-pressed', 'false');
                   } else {
                     chosen[qi].push(o.label);
                     b.className = 'q-opt selected';
+                    b.setAttribute('aria-pressed', 'true');
                   }
                 } else {
                   chosen[qi] = [o.label];
-                  btns.forEach(function (other) { other.className = 'second q-opt'; });
+                  btns.forEach(function (other) {
+                    other.className = 'second q-opt';
+                    other.setAttribute('aria-pressed', 'false');
+                  });
                   b.className = 'q-opt selected';
+                  b.setAttribute('aria-pressed', 'true');
                 }
               });
+              b.setAttribute('aria-pressed', 'false');
               btns.push(b);
               optWrap.appendChild(b);
             });
@@ -334,6 +350,7 @@
           var inp = el(doc, 'input', 'q-input');
           inp.setAttribute('type', 'text');
           inp.setAttribute('placeholder', opts.length ? 'Or write your own answer…' : 'Your answer…');
+          inp.setAttribute('aria-label', (opts.length ? 'Your own answer to: ' : 'Your answer to: ') + String(q.question || q.header || 'the question'));
           inputs.push(inp);
           blk.appendChild(inp);
           root.appendChild(blk);
@@ -373,6 +390,7 @@
         var fb = el(doc, 'input', 'q-input');
         fb.setAttribute('type', 'text');
         fb.setAttribute('placeholder', 'Optional feedback to revise the plan…');
+        fb.setAttribute('aria-label', 'Feedback to revise the plan');
         root.appendChild(fb);
         var pRow = el(doc, 'div', 'buttons');
         pRow.appendChild(button(doc, 'Approve (Edit)', '', function () {
@@ -395,7 +413,7 @@
       if (item.picture && item.src) {
         var img = doc.createElement('img');
         img.setAttribute('src', String(item.src));
-        img.setAttribute('alt', String(item.name));
+        img.setAttribute('alt', 'Shown by the agent: ' + String(item.name));
         img.addEventListener('click', function () {
           post({ type: 'openMedia', key: item.key });
         });
@@ -472,6 +490,11 @@
 
   function upsert(item) {
     var stick = atBottom();
+    if ((item.kind === 'card' || item.kind === 'question' || item.kind === 'plancard') && item.state === 'open' && !nodes[item.id]) {
+      announce(item.kind === 'card' ? 'LLeMbas asks for your approval: ' + String(item.title || '') : item.kind === 'question' ? 'LLeMbas asks a question' : 'A plan waits for your approval');
+    } else if (item.kind === 'note' && (item.level === 'error' || item.level === 'warn') && !nodes[item.id]) {
+      announce(String(item.text));
+    }
     var fresh = renderItem(doc, item, post, uiState);
     var old = nodes[item.id];
     if (old && old.parentNode === log) log.replaceChild(fresh, old);
@@ -540,6 +563,7 @@
   }
 
   function showState(s) {
+    if (s.busy !== state.busy) announce(s.busy ? 'LLeMbas is working' : 'LLeMbas has finished');
     state = s;
     fill(mode, s.modes || [], s.mode, 'Mode');
     fill(model, s.models || [], s.model, 'Model');
@@ -550,6 +574,7 @@
     if (connDot) {
       connDot.className = 'dot' + (s.busy ? ' is-busy' : s.connected ? ' is-ok' : '');
       connDot.setAttribute('title', s.busy ? 'Working' : s.connected ? 'Connected' : 'Ready');
+      connDot.setAttribute('aria-label', 'Agent: ' + (s.busy ? 'working' : s.connected ? 'connected' : 'starts when needed'));
     }
     if (modeDot) {
       var mCls = String(s.mode || '').replace(/[^a-z]/g, '');
@@ -579,6 +604,20 @@
       popup.hidden = true;
       while (popup.firstChild) popup.removeChild(popup.firstChild);
     }
+    if (prompt) {
+      prompt.setAttribute('aria-expanded', 'false');
+      prompt.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  // What a screen reader is told: that a turn began or ended, and that something waits for an
+  // answer -- not every piece of a reply as it is drawn again.
+  var announceEl = doc.getElementById('announce');
+  var lastAnnounced = '';
+  function announce(text) {
+    if (!announceEl || text === lastAnnounced) return;
+    lastAnnounced = text;
+    announceEl.textContent = text;
   }
 
   function renderPopup() {
@@ -587,6 +626,8 @@
     popupState.items.forEach(function (it, idx) {
       var row = el(doc, 'div', 'popup-row' + (idx === popupState.index ? ' active' : ''));
       row.setAttribute('role', 'option');
+      row.setAttribute('id', 'popup-option-' + idx);
+      row.setAttribute('aria-selected', idx === popupState.index ? 'true' : 'false');
       var left = el(doc, 'span', 'popup-left');
       if (it.badge) left.appendChild(el(doc, 'span', 'popup-badge', it.badge));
       left.appendChild(el(doc, 'span', 'popup-label', it.label));
@@ -599,6 +640,8 @@
       popup.appendChild(row);
     });
     popup.hidden = false;
+    prompt.setAttribute('aria-expanded', 'true');
+    prompt.setAttribute('aria-activedescendant', 'popup-option-' + popupState.index);
   }
 
   function applyPopup(idx) {
@@ -772,7 +815,11 @@
     follow(ev.target);
   });
   log.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') follow(ev.target);
+    // What acts as a link is opened with Enter or Space, as a link is; a button has its own keys.
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.getAttribute && ev.target.getAttribute('role') === 'link') {
+      ev.preventDefault();
+      follow(ev.target);
+    }
   });
 
   function formatTokenReadout(n) {

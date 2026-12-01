@@ -21,6 +21,8 @@ const markdown = require('./src/markdown');
 const media = require('./src/media');
 const { chatHtml } = require('./src/webview');
 const words = require('./src/words');
+const login = require('./src/login');
+const { resolveCommand } = require('./src/agent');
 
 const DIFF_SCHEME = 'llembas-diff';
 const VIEW_ID = 'llembas.chat';
@@ -447,6 +449,8 @@ class ChatView {
         return this.chat.stop();
       case 'new':
         return a.newSession();
+      case 'signIn':
+        return a.guard(a.signIn());
       case 'compact':
         return a.guard(a.compact());
       case 'sessions':
@@ -523,6 +527,7 @@ class ChatView {
 
 let chat = null;
 let mediaDir = null;
+let cancelSignIn = null; // ends a sign-in that still waits when the window closes
 
 function activate(context) {
   const output = vscode.window.createOutputChannel('LLeMbas');
@@ -682,6 +687,7 @@ function activate(context) {
         home: os.homedir(),
       }),
     cwd: workingDirectory,
+    version,
     options: () => ({
       mode: String(config().get('chat.startMode') || '') || undefined,
       model: windowModel.main,
@@ -692,7 +698,101 @@ function activate(context) {
   chat.on('stderr', (text) => output.append(text));
   context.subscriptions.push({ dispose: () => chat.dispose() });
 
-  const guard = (promise) => Promise.resolve(promise).then(undefined, (e) => vscode.window.showErrorMessage(say(e)));
+  /** A failure as a message; one that says the CLI is not signed in offers to sign in. */
+  const failed = (e) => {
+    if (!words.notSignedIn(e)) return vscode.window.showErrorMessage(say(e));
+    return vscode.window.showErrorMessage(say(e), 'Sign in').then((pick) => (pick ? guard(signIn()) : undefined));
+  };
+  const guard = (promise) => Promise.resolve(promise).then(undefined, failed);
+
+  // ---- signing in and out ----
+
+  let signingIn = null; // the sign-in under way: { cancel }
+
+  /** The program the agent is started as: the same one signs in and out. */
+  const cliCommand = () => resolveCommand(String(config().get('command') || 'lembas'), process.env, os.homedir());
+
+  async function signIn(address) {
+    if (signingIn) return vscode.window.showWarningMessage('LLeMbas: a sign-in is under way. Cancel it in its notification first.');
+    let server = typeof address === 'string' ? address.trim() : '';
+    if (!server) {
+      const typed = await vscode.window.showInputBox({
+        title: 'LLeMbas: sign in',
+        prompt: "Your LLeMbas server's address",
+        placeHolder: 'the address you open LLeMbas at in the browser',
+        ignoreFocusOut: true,
+      });
+      if (typed === undefined || !typed.trim()) return undefined;
+      server = typed.trim();
+    }
+    const command = cliCommand();
+    const ca = String(config().get('login.caFile') || '').trim();
+    const now = await login.current(command);
+    // The same server again, without a certificate: the CLI reads its login anew and replaces nothing.
+    if (now && !(login.sameServer(now, server) && !ca)) {
+      const go = `Sign in to ${server}`;
+      const pick = await vscode.window.showWarningMessage(
+        `LLeMbas: this computer is signed in to ${now}. The LLeMbas CLI keeps one sign-in: the terminal and the linked service use it too. Signing in to ${server} replaces it.`,
+        { modal: true },
+        go,
+      );
+      if (pick !== go) return undefined;
+    }
+    const r = await vscode.window
+      .withProgress({ location: vscode.ProgressLocation.Notification, title: `LLeMbas: signing in to ${server}`, cancellable: true }, (progress, token) => {
+        const run = login.signIn({
+          command,
+          address: server,
+          ca: ca || undefined,
+          onCode(ev) {
+            const where = (ev.instance && (ev.instance.name || ev.instance.base_url)) || server;
+            progress.report({ message: `approve the code ${String(ev.user_code)} at ${String(ev.verification_uri)}` });
+            chat.note(`To sign in to ${where}, approve the code ${String(ev.user_code)} at ${String(ev.verification_uri)}. The page is being opened in your browser.`);
+            // Only a web address is handed to the browser, whatever the program printed.
+            const url = login.webAddress(ev.verification_uri_complete) || login.webAddress(ev.verification_uri);
+            if (url) Promise.resolve(vscode.env.openExternal(vscode.Uri.parse(url, true))).then(undefined, () => {});
+          },
+        });
+        signingIn = run;
+        cancelSignIn = () => run.cancel();
+        token.onCancellationRequested(() => run.cancel());
+        return run.result;
+      })
+      .then(
+        (v) => v,
+        (e) => ({ ok: false, error: { message: String((e && e.message) || e) } }),
+      );
+    signingIn = null;
+    cancelSignIn = null;
+    if (r.ok) {
+      // A new agent, so the open chat works at once with the new sign-in.
+      chat.stopAgent(true);
+      completer.unblock();
+      const models = Number.isFinite(r.done.models) ? ` (${r.done.models} models)` : '';
+      chat.note(`Signed in to ${String(r.done.base_url || server)}${models}. The next message starts a session.`);
+      showStatus();
+      return vscode.window.showInformationMessage(`LLeMbas: signed in to ${String(r.done.base_url || server)}.`);
+    }
+    if (r.cancelled) return chat.note('Signing in was cancelled.');
+    const why = r.error.code === 'not_found' ? words.WORDS.not_found(String(config().get('command') || 'lembas')) : words.say(r.error);
+    chat.note('Not signed in: ' + why, 'error');
+    return vscode.window.showErrorMessage('LLeMbas: not signed in: ' + why);
+  }
+
+  async function signOut() {
+    const command = cliCommand();
+    const now = await login.current(command);
+    if (!now) return vscode.window.showInformationMessage('LLeMbas: this computer is not signed in to a server.');
+    const go = `Sign out of ${now}`;
+    const pick = await vscode.window.showWarningMessage(`LLeMbas: sign this computer out of ${now}? The terminal and the linked service use the same sign-in.`, { modal: true }, go);
+    if (pick !== go) return undefined;
+    const r = await login.signOut(command);
+    if (!r.ok) return vscode.window.showErrorMessage('LLeMbas: not signed out: ' + r.message);
+    chat.stopAgent(true);
+    chat.note(r.message || `Signed out of ${now}.`);
+    showStatus();
+    return undefined;
+  }
 
   // ---- what the editor shows, told to the agent ----
 
@@ -902,6 +1002,7 @@ function activate(context) {
       view.attach(null);
       return chat.send(text, w ? { editor: w.editor, label: w.label } : undefined);
     },
+    signIn: () => signIn(),
     async newSession() {
       if (!(await chat.newSession())) vscode.window.showWarningMessage('LLeMbas is working. Stop it first.');
     },
@@ -1168,7 +1269,9 @@ function activate(context) {
           if (pick) guard(pickModel('autocomplete'));
         });
       } else if (reason === 'not_logged_in') {
-        vscode.window.showWarningMessage('LLeMbas: no suggestions: ' + chat.words({ message, data: { reason } }));
+        vscode.window.showWarningMessage('LLeMbas: no suggestions: ' + chat.words({ message, data: { reason } }), 'Sign in').then((pick) => {
+          if (pick) guard(signIn());
+        });
       } else {
         vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + (message || 'autocomplete is not available here yet.'));
       }
@@ -1367,6 +1470,8 @@ function activate(context) {
   command('llembas.compact', compactSession);
   command('llembas.stop', () => chat.stop());
   command('llembas.restart', () => chat.stopAgent());
+  command('llembas.signIn', signIn);
+  command('llembas.signOut', signOut);
   command('llembas.ask', ask);
   command('llembas.explain', explain);
   command('llembas.fixProblems', fixProblems);
@@ -1433,6 +1538,7 @@ function activate(context) {
 
 function deactivate() {
   if (chat) chat.dispose();
+  if (cancelSignIn) cancelSignIn();
   if (mediaDir) {
     try {
       fs.rmSync(mediaDir, { recursive: true, force: true });

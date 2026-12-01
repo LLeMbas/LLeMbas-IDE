@@ -12,10 +12,11 @@ about a server or a model is set in the editor, only which command starts the CL
 ## What you need
 
 - VS Code or VSCodium 1.85 or newer.
-- The LLeMbas CLI, signed in (`lembas login <address>`). The chat works with LLeMbas CLI 2.0 betas;
-  autocomplete, rewriting a selection, the model settings and pictures in the chat need a CLI and a
-  server that have the editor methods (harness spec 3.11.0). With an older one the extension says so
-  where it matters and the rest keeps working.
+- The LLeMbas CLI, 2.0.0-beta.16 or newer, on the same computer. An older one is said once, with how
+  to update it (`lembas update`), and what it lacks is off.
+- The CLI signed in to your LLeMbas server: **LLeMbas: Sign In** in the editor, or
+  `lembas login <address>` in a terminal. It is the same sign-in — the CLI keeps **one for the whole
+  computer**, which the terminal and the linked service use too.
 
 ## Install
 
@@ -35,7 +36,8 @@ code --install-extension dist/llembas-<version>.vsix       # VS Code
 or in the editor: Extensions → `…` → *Install from VSIX…*.
 
 If the editor does not find `lembas` (an editor started from the desktop does not always have your
-shell's `PATH`), set **LLeMbas: Command** to the program's full path.
+shell's `PATH`) it also looks in `~/.local/bin`, where the CLI's installer puts it; anywhere else,
+set **LLeMbas: Command** to the program's full path.
 
 The extension is off in a folder you have not trusted (Restricted Mode): it starts an agent that
 works in that folder.
@@ -77,7 +79,21 @@ for display-only kinds whose bytes match their filename) or *Show in folder* for
 over 64 MB are refused (`llembas.media.maxMegabytes`).
 
 **Unsaved text.** The agent reads open files from your editor buffers (saved or not), and writes
-open files back through the document so undo and disk stay in sync.
+open files back through the document so undo and disk stay in sync. A document keeps its own line
+ends (CRLF stays CRLF).
+
+**Signing in.** *LLeMbas: Sign In* asks for your server's address (nothing is predefined), runs the
+CLI's own sign-in, shows the code to approve and opens the approval page in your browser; the
+notification's Cancel stops waiting. When it is approved the agent starts anew and the open chat
+works at once. If the computer is signed in to another server already, the extension says which and
+asks first: the new sign-in replaces it, for the terminal and the linked service too. For a server
+with a private certificate authority set `llembas.login.caFile`; with it the CLI always makes a new
+sign-in. *LLeMbas: Sign Out* signs the computer out, after asking.
+
+**When something is wrong.** A CLI that is not found, is too old, is not signed in, stops or does
+not answer is said in the chat in words, with what to do; a turn that failed says why. What the CLI
+wrote on stderr is in the *LLeMbas* channel of the Output panel. *LLeMbas: Stop the Agent* ends a
+stuck one; the next message starts it again.
 
 ## Commands and keys
 
@@ -95,7 +111,7 @@ open files back through the document so undo and disk stay in sync.
 | LLeMbas: Reject All Proposed Changes in This File | `Ctrl+Alt+Backspace` | while changes are proposed |
 | LLeMbas: Accept / Reject the Proposed Change at the Cursor | | or CodeLenses above each change |
 | LLeMbas: Show the Proposed Changes as a Diff | | |
-| LLeMbas: Open File from Project Index / Add File to Chat | | |
+| LLeMbas: Open File from Project Index / Add File to Chat | | asks for part of the file's name |
 | LLeMbas: New Session / Resume a Previous Session | | |
 | LLeMbas: Compact Session Context | | |
 | LLeMbas: Stop the Running Turn | | |
@@ -103,6 +119,7 @@ open files back through the document so undo and disk stay in sync.
 | LLeMbas: Models (Autocomplete and Main) | | also status bar item |
 | LLeMbas: Choose the Autocomplete Model / the Main Model | | |
 | LLeMbas: Stop the Agent | | starts again when needed |
+| LLeMbas: Sign In / Sign Out | | the CLI's one sign-in for this computer |
 
 On macOS the keys use `Cmd` in place of `Ctrl`.
 
@@ -111,6 +128,7 @@ On macOS the keys use `Cmd` in place of `Ctrl`.
 | Setting | Default | |
 |---|---|---|
 | `llembas.command` | `lembas` | the LLeMbas CLI, or its full path (machine-scoped) |
+| `llembas.login.caFile` | | the CA file of a server with a private certificate authority, for *Sign In* (machine-scoped) |
 | `llembas.chat.sendEditorContext` | on | send active file, cursor, selection, diagnostics and open files |
 | `llembas.chat.showThinking` | off | show collapsible model thinking blocks |
 | `llembas.chat.startMode` | | initial mode for a new session (machine-scoped) |
@@ -127,13 +145,19 @@ On macOS the keys use `Cmd` in place of `Ctrl`.
 - Sound, video, PDF and 3D files are not rendered inline in the chat: they appear with *Open*.
 - An edit the agent asks about in a chat is allowed or denied as a whole, not change by change.
 - No marketplace listing: install from the `.vsix`.
+- A question card has no "ask back" answer, and a plan card no editing of the plan in place.
+- It has been tested against a stand-in for the editor and against the LLeMbas CLI itself, not yet
+  in a release of VS Code by these tests: tell us what you see.
 
 ## How it is made
 
 Plain JavaScript, no bundler, no dependencies, nothing fetched from the network, no telemetry.
 `extension.js` is the only file that talks to the editor; everything else is in `src/` and runs
 without one. The chat page (`media/chat.js`) builds elements with `createElement` and `textContent`
-only, under a strict Content-Security-Policy; every colour comes from VS Code's theme variables.
+only, under a strict Content-Security-Policy (no remote resource, no inline script or style); every
+colour comes from VS Code's theme variables. What the page sends back is checked again by the
+extension before anything is opened. The page says what happens to a screen reader (a turn began or
+ended, something waits for your answer) and everything in it can be reached with the keyboard.
 
 ## Tests
 

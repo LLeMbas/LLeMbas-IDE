@@ -573,13 +573,44 @@ test('not signed in: said with what to do, the agent is not kept, and after the 
   const { chat, agents } = fakeChat(t, { env });
   await chat.send('hello?');
   const errors = () => chat.items.filter((i) => i.kind === 'note' && i.level === 'error').map((i) => i.text);
-  assert.deepEqual(errors(), ['The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.']);
+  assert.deepEqual(errors(), ['The LLeMbas CLI is not signed in to a server. Sign in with the command "LLeMbas: Sign In" (or `lembas login <server>` in a terminal), then try again.']);
+  assert.equal(chat.items.find((i) => i.level === 'error').action, 'signIn', 'the note offers to sign in');
   assert.equal(chat.busy, false);
   assert.equal(chat.agent, null, 'an agent started before the sign-in is not kept');
   assert.equal(agents.length, 2, 'a new agent was asked once before anything was said');
-  await assert.rejects(chat.loadModels(), (e) => chat.words(e) === 'The LLeMbas CLI is not signed in to a server. Run `lembas login <server>` in a terminal, then try again.');
+  await assert.rejects(chat.loadModels(), (e) => chat.words(e) === 'The LLeMbas CLI is not signed in to a server. Sign in with the command "LLeMbas: Sign In" (or `lembas login <server>` in a terminal), then try again.');
   assert.deepEqual(await chat.searchFiles('nothing-of-that-name'), [], 'the file index needs no sign-in');
   delete env.FAKE_AGENT_LOGIN;
   await chat.send('signed in now');
   assert.match(text(chat), /You: signed in now\nLLeMbas: Hello there\.\nSecond line$/);
+});
+
+test("a server that asks for a newer extension is said once, with both versions, and the chat goes on working", async (t) => {
+  const { Chat } = require('../src/chat');
+  const { fakeAgent } = require('./helpers');
+  const { minClient } = require('../src/words');
+  assert.equal(minClient({ _meta: { lembas: { min_client: '1.2.3' } } }), '1.2.3');
+  assert.equal(minClient({}), '');
+  const dir = tempDir(t);
+  const make = (version, min) => {
+    const chat = new Chat({
+      makeAgent: (m) => fakeAgent(t, dir, { FAKE_AGENT_MIN_CLIENT: min }, { cwd: m.cwd, onRequest: m.onRequest }),
+      cwd: () => dir,
+      version,
+    });
+    t.after(() => chat.dispose());
+    return chat;
+  };
+  const old = make('0.9.0-beta.5', '0.9.0-beta.10');
+  await old.send('hello');
+  const said = () => old.items.filter((i) => i.kind === 'note' && /older than your LLeMbas server asks for/.test(i.text));
+  assert.equal(said().length, 1);
+  assert.equal(said()[0].text, 'This extension (0.9.0-beta.5) is older than your LLeMbas server asks for (0.9.0-beta.10 or newer); the server may refuse parts of it. Update the extension.');
+  assert.match(text(old), /LLeMbas: Hello there\./);
+  old.stopAgent();
+  await old.send('again');
+  assert.equal(said().length, 1, 'not at every start of the agent');
+  const fine = make('0.9.0', '0.9.0-beta.10');
+  await fine.send('hello');
+  assert.ok(!fine.items.some((i) => /older than your LLeMbas server/.test(i.text)));
 });

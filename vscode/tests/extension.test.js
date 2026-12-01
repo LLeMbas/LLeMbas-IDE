@@ -23,7 +23,9 @@ function host(t, env) {
   const vars = { FAKE_AGENT_LOG: log, PYTHONDONTWRITEBYTECODE: '1', ...(env || {}) };
   const exports_ = Object.entries(vars).map(([k, v]) => `export ${k}='${v}'`).join('\n');
   // The extension starts `<command> serve --stdio`; this one is the stand-in, whatever it is told.
-  fs.writeFileSync(command, `#!/bin/sh\n${exports_}\nexec python3 '${FAKE}'\n`, { mode: 0o755 });
+  // With FAKE_LEMBAS_STATE it is the stand-in for the whole program, which also signs in and out.
+  const program = vars.FAKE_LEMBAS_STATE ? `'${path.join(path.dirname(FAKE), 'fake_lembas.py')}' "$@"` : `'${FAKE}'`;
+  fs.writeFileSync(command, `#!/bin/sh\n${exports_}\nexec python3 ${program}\n`, { mode: 0o755 });
   const vscode = make(pkg);
   vscode.__.config['llembas.command'] = command;
   vscode.workspace.workspaceFolders = [{ uri: vscode.Uri.file(dir) }];
@@ -762,4 +764,68 @@ test('full agentic features: question & plan cards, session resume, @file search
   await until(() => state().mode === 'plan');
   view.say({ type: 'stop' });
   await idle();
+});
+
+test('sign in and out from the editor: the code is shown, the page is opened, the open chat works at once; whose sign-in is replaced is asked', async (t) => {
+  const stateDir = tempDir(t);
+  const stateFile = path.join(stateDir, 'login.json');
+  const lembasLog = path.join(stateDir, 'lembas.log');
+  const { view, run, items, idle, s } = host(t, { FAKE_LEMBAS_STATE: stateFile, FAKE_LEMBAS_LOG: lembasLog });
+  const lines = () => (fs.existsSync(lembasLog) ? fs.readFileSync(lembasLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const notes = () => items().filter((i) => i.kind === 'note').map((i) => i.text);
+
+  // Not signed in: the chat says so, and offers to sign in.
+  view.say({ type: 'send', text: 'hello?' });
+  await until(() => items().some((i) => i.kind === 'note' && i.action === 'signIn'));
+  await idle();
+  assert.match(notes()[0], /^The LLeMbas CLI is not signed in to a server\. Sign in with the command "LLeMbas: Sign In"/);
+
+  // The note's own button: the address is asked for (nothing is predefined), the code shown, the page opened.
+  s.inputs.push('ai.example.org');
+  view.say({ type: 'signIn' });
+  await until(() => notes().some((n) => /^Signed in to https:\/\/ai\.example\.org \(3 models\)/.test(n)));
+  assert.ok(notes().some((n) => n === 'To sign in to Example, approve the code WAYB-READ at https://ai.example.org/device. The page is being opened in your browser.'), notes().join('\n'));
+  assert.deepEqual(s.external, ['https://ai.example.org/device?code=WAYB-READ']);
+  assert.ok(s.executed.some((e) => e[0] === 'progress' && /approve the code WAYB-READ/.test(e[1])));
+  assert.deepEqual(lines().filter((l) => l[0] === 'login').pop(), ['login', '--json', 'ai.example.org']);
+  view.say({ type: 'send', text: 'signed in now' });
+  await until(() => items().some((i) => i.kind === 'agent'));
+  await idle();
+
+  // Another server, with a private certificate authority: asked first, saying whose sign-in goes.
+  s.config['llembas.login.caFile'] = '/etc/ssl/private-ca.pem';
+  const before = lines().length;
+  await run('llembas.signIn', 'other.example.org'); // dismissed: nothing happens
+  const asked = s.messages.filter((m) => m.level === 'warning').pop();
+  assert.equal(asked.text, 'LLeMbas: this computer is signed in to https://ai.example.org. The LLeMbas CLI keeps one sign-in: the terminal and the linked service use it too. Signing in to other.example.org replaces it.');
+  assert.deepEqual(asked.buttons, ['Sign in to other.example.org']);
+  assert.deepEqual(lines().slice(before), [['login', '--json']], 'only the question whose sign-in there is');
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://ai.example.org');
+  s.answers.push('Sign in to other.example.org');
+  await run('llembas.signIn', 'other.example.org');
+  assert.deepEqual(lines().pop(), ['login', '--json', 'other.example.org', '--ca', '/etc/ssl/private-ca.pem']);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://other.example.org');
+  s.config['llembas.login.caFile'] = '';
+
+  // A failure in the shared words; a wait that is cancelled.
+  s.answers.push('Sign in to unreachable.example.org');
+  await run('llembas.signIn', 'unreachable.example.org');
+  await until(() => notes().some((n) => /^Not signed in: The LLeMbas server cannot be reached: https:\/\/unreachable\.example\.org could not be reached/.test(n)));
+  s.answers.push('Sign in to slow.example.org');
+  const waiting = run('llembas.signIn', 'slow.example.org');
+  await until(() => notes().some((n) => /slow\.example\.org\/device/.test(n)));
+  s.cancelProgress();
+  await waiting;
+  await until(() => notes().includes('Signing in was cancelled.'));
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://other.example.org', 'the sign-in there was stays');
+
+  // Signing out: asked first, then the CLI's own line.
+  await run('llembas.signOut');
+  assert.ok(fs.existsSync(stateFile), 'dismissed: still signed in');
+  s.answers.push('Sign out of https://other.example.org');
+  await run('llembas.signOut');
+  assert.ok(!fs.existsSync(stateFile));
+  await until(() => notes().includes('Signed out of example; its connection is removed.'));
+  await run('llembas.signOut');
+  assert.equal(s.messages.pop().text, 'LLeMbas: this computer is not signed in to a server.');
 });

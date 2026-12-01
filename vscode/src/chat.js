@@ -4,7 +4,7 @@
 // in a shown file — is a hook. No `vscode` here.
 const { EventEmitter } = require('node:events');
 const { promptParams } = require('./context');
-const { notSignedIn, say } = require('./words');
+const { WORDS, compareVersions, minClient, notSignedIn, say } = require('./words');
 
 const DETAIL_MAX = 20000;
 // How long a request may go unanswered. A turn has no limit (Stop ends it); what would leave
@@ -152,10 +152,12 @@ class Chat extends EventEmitter {
     this.emit('item', item);
   }
 
-  note(text, level) {
+  /** `action`: what the note offers to do about itself (`signIn`). */
+  note(text, level, action) {
     this.said = null;
     const item = { kind: 'note', text: String(text) };
     if (level && level !== 'info') item.level = String(level);
+    if (action) item.action = action;
     return this.add(item);
   }
 
@@ -206,6 +208,13 @@ class Chat extends EventEmitter {
       this.startError = null;
       // An older CLI is said once per agent.
       if (agent.tooOld) this.note(agent.tooOld, 'warn');
+      // The signed-in server's own minimum for this extension, when the CLI passes one on: said once.
+      const min = minClient(agent.info);
+      const mine = this.io.version || '';
+      if (min && mine && compareVersions(mine, min) === -1 && this.saidMin !== min) {
+        this.saidMin = min;
+        this.note(WORDS.client_too_old_for_server(mine, min), 'warn');
+      }
       this.emit('connected', agent);
       this.emit('state');
       return agent;
@@ -301,7 +310,7 @@ class Chat extends EventEmitter {
             // before anything is said.
             this.stopAgent(true);
             if (attempt === 0) continue;
-            this.note(say(e), 'error');
+            this.note(say(e), 'error', 'signIn');
           } else this.note('No session: ' + sentence(say(e)), 'error');
           return false;
         }

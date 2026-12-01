@@ -3,6 +3,13 @@
 The agent is the LLeMbas CLI. This plugin starts `lembas serve --stdio` and is its
 client; the sign-in, the models, the tools and the permissions are the CLI's.
 
+It needs LLeMbas CLI 2.0.0-beta.16 or newer; an older one is said once, with how
+to update it. A `lembas` that is not on Neovim's PATH is also looked for in
+~/.local/bin; anywhere else, set `cmd` (|llembas-setup|).
+
+The CLI keeps ONE sign-in for the whole computer: the terminal and the linked
+service use it too. |:LLeMbasLogin| is that same sign-in, made from here.
+
 ==============================================================================
 COMMANDS                                                    *llembas-commands*
 
@@ -65,12 +72,13 @@ COMMANDS                                                    *llembas-commands*
     The model for chat and rewriting, saved in your account. "?" shows both
     settings.
 
-:LLeMbasFiles[!] [query]                                       *:LLeMbasFiles*
-    Search the project file index and insert @path into the prompt (! opens
-    the chosen file directly in the editing window).
+:LLeMbasFiles[!] [name]                                        *:LLeMbasFiles*
+    Find a file or folder of the project by part of its name and insert @path
+    into the prompt (! opens the chosen file in the editing window). Without
+    a name it asks for one. Needs no session and no sign-in.
 
-:LLeMbasOpenFile [query]                                    *:LLeMbasOpenFile*
-    Open a file from the project index.
+:LLeMbasOpenFile [name]                                     *:LLeMbasOpenFile*
+    Open a file of the project, found the same way.
 
 :LLeMbasCommands                                            *:LLeMbasCommands*
     Pick an available /command or skill and insert it into the prompt.
@@ -100,7 +108,50 @@ COMMANDS                                                    *llembas-commands*
     Pick or change the session's model.
 
 :LLeMbasStatus  :LLeMbasHelp                     *:LLeMbasStatus* *:LLeMbasHelp*
-    Open floating status overview or commands & keymaps reference.
+    Open floating status overview or commands & keymaps reference. The status
+    says the CLI's version, the folder the agent works in, and why no
+    suggestion came when none did.
+
+:LLeMbasLogin [address] [--ca {file}]                         *:LLeMbasLogin*
+    Sign this computer in to a LLeMbas server (the address is asked for when
+    not given; nothing is predefined). The CLI's own sign-in is run
+    (`lembas login --json`): the code to approve is shown in the chat and the
+    approval page is opened in your browser. When it is approved the agent is
+    started anew, so the open panel works at once.
+    When the computer is signed in to another server already, the plugin says
+    which and asks first: the new sign-in replaces it, for the terminal and
+    the linked service too. --ca names the certificate authority of a server
+    that has a private one (also `login.ca` in |llembas-setup|); with it the
+    CLI always makes a new sign-in.
+
+:LLeMbasLoginCancel                                     *:LLeMbasLoginCancel*
+    Stop a sign-in that waits to be approved.
+
+:LLeMbasLogout                                               *:LLeMbasLogout*
+    Sign this computer out, after asking: the terminal and the linked service
+    are signed out with it.
+
+:LLeMbasRestart                                             *:LLeMbasRestart*
+    Stop the agent. The transcript stays; the next message, suggestion or
+    rewrite starts a new agent and a new session.
+
+:LLeMbasLog                                                     *:LLeMbasLog*
+    Show what the agent wrote on stderr: the running one's, or the last
+    one's — where to look when it stopped.
+
+==============================================================================
+WHEN SOMETHING IS WRONG                                     *llembas-trouble*
+
+The CLI is not found       the chat says so; install it or set `cmd`.
+The CLI is too old         said once, with both versions: `lembas update`.
+Not signed in              every way in says so: |:LLeMbasLogin|.
+The agent stopped          the chat says why (its last words); the next
+                           message starts it again. |:LLeMbasLog| has more.
+The agent does not answer  the start is given up after 10 seconds and said;
+                           a turn has no limit (<C-c> or |:LLeMbasStop| stops
+                           it, |:LLeMbasNew|! ends the agent).
+A turn failed              the reason is in the transcript, in red.
+The plugin is too old      a server may ask for a newer plugin: said once.
 
 ==============================================================================
 SETUP                                                          *llembas-setup*
@@ -115,6 +166,9 @@ SETUP                                                          *llembas-setup*
       model = nil,             -- the model a session starts on
       show_thoughts = false,   -- the model's thinking in the transcript
       send_open_file = true,   -- a typed message names the file you are in
+      login = {
+        ca = nil,              -- the CA file of a server with a private one
+      },
       complete = {
         auto = true,           -- suggest as you type
         debounce_ms = 250,     -- the pause before a suggestion is asked for

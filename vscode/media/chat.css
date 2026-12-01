@@ -844,3 +844,8 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
 }
 .actions { display: flex; gap: 4px; }
 [hidden] { display: none !important; }
+
+/* Read by a screen reader, not drawn. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.note .note-action { margin-left: 8px; }
+.md code.file-ref:focus-visible, .file-chip:focus-visible, .link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
