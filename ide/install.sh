@@ -253,7 +253,8 @@ from_release() {
   TMP="$(mktemp -d)"
   say "LLeMbas IDE $version"
   note "downloading $tarball"
-  fetch "$base/$tarball" "$TMP/$tarball" || die "could not download $tarball from release $tag — nothing installed"
+  fetch "$base/$tarball" "$TMP/$tarball" 2>/dev/null ||
+    die "could not download $tarball: release $tag has no LLeMbas IDE in it, or the network failed — nothing installed"
   fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" || die "could not download SHA256SUMS from release $tag — nothing installed"
   if [ -n "$PUBKEY" ]; then fetch "$base/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig" 2>/dev/null || rm -f "$TMP/SHA256SUMS.sig"; fi
   check_signature "$TMP"
