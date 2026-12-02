@@ -23,7 +23,8 @@ QUICK=0
 case "${1:-}" in
   --quick) QUICK=1 ;;
   --update-readme)
-    nvim --headless -u NONE --cmd "set rtp+=ide/config" \
+    # LLeMbas's own rows are read from the plugin's key table, so the plugin is on the path too.
+    nvim --headless -u NONE --cmd "set rtp+=ide/config" --cmd "set rtp+=nvim" \
       -c 'lua io.stdout:write(table.concat(require("llembas_ide.keys").markdown(), "\n"))' -c q >ide/README.keys.tmp
     python3 - <<'PY'
 import re
@@ -113,10 +114,19 @@ typing() { # the completion menu, through the launcher
   out="$( (cd "$WORK" && as "$home" timeout 60 "$home/.local/bin/llembas-ide" --headless -c "luafile $REPO/ide/tests/typing.lua" 2>&1) || true)"
   if grep -q -F 'ide-typing: the menu opens' <<<"$out"; then ok "$2"; else fail "$2" "$out"; fi
 }
+# The four bars, on the installed IDE's own screen. layout <home> "name"
+layout() {
+  local home="$1" out line
+  out="$( (cd "$WORK" && as "$home" env IDE_TEST_REPO="$REPO" timeout 420 "$home/.local/bin/llembas-ide" --headless \
+    -c "luafile $REPO/ide/tests/layout.lua" 2>&1) || true)"
+  line="$(grep -o -E 'ide-layout: [0-9]+ passed, 0 failed.*' <<<"$out" || true)"
+  if [ -n "$line" ]; then ok "$2: ${line#ide-layout: }"; else fail "$2" "$(grep -E '^(FAIL|ide-layout:)' <<<"$out" | cut -c1-600 || true)
+$(tail -n 5 <<<"$out" | cut -c1-300)"; fi
+}
 report_headless() { # report_headless "name" "output"
   local line
   line="$(grep -o -E 'ide-headless: [0-9]+ passed, 0 failed.*' <<<"$2" || true)"
-  if [ -n "$line" ]; then ok "$1: ${line#ide-headless: }"; else fail "$1" "$2"; fi
+  if [ -n "$line" ]; then ok "$1: ${line#ide-headless: }"; else fail "$1" "$(cut -c1-600 <<<"$2")"; fi
 }
 startup_ms() { # the best of three starts, in milliseconds
   local home="$1" best="" ms i
@@ -158,7 +168,7 @@ check "Neovim is pinned with a SHA-256 for each of the four platforms" \
   bash -c '[ "$(grep -c -E "^[0-9a-f]{64}  nvim-(linux|macos)-(x86_64|arm64)\.tar\.gz$" ide/neovim.sha256)" = 4 ] && grep -q -E "^[0-9]+\.[0-9]+\.[0-9]+$" ide/neovim.version'
 check "nothing private in the tracked files" scripts/hygiene.sh
 check "the Lua of the configuration parses" \
-  bash -c 'for f in ide/config/init.lua ide/config/colors/llembas.lua ide/config/lua/llembas_ide/*.lua ide/user-init.lua ide/tests/headless.lua; do "$0" --headless -u NONE -c "lua local f, e = loadfile([[$f]]); if not f then io.stdout:write(e) vim.cmd([[cquit 1]]) end" -c q || exit 1; done' "$SYSTEM_NVIM"
+  bash -c 'for f in ide/config/init.lua ide/config/colors/llembas.lua ide/config/lua/llembas_ide/*.lua ide/user-init.lua ide/tests/headless.lua ide/tests/layout.lua ide/tests/typing.lua; do "$0" --headless -u NONE -c "lua local f, e = loadfile([[$f]]); if not f then io.stdout:write(e) vim.cmd([[cquit 1]]) end" -c q || exit 1; done' "$SYSTEM_NVIM"
 
 # --- 2. a dry run ------------------------------------------------------------------------------
 echo "A dry run"
@@ -216,6 +226,12 @@ expect "--version: Neovim" "$out" "Neovim          $("$SYSTEM_NVIM" --version | 
 expect "--version: the plugin" "$out" "LLeMbas plugin  $VERSION"
 report_headless "headless start, from the inside" "$(headless "$A" 0 IDE_TEST_FIRST=1 || true)"
 typing "$A" "typing: the completion menu opens with the buffer's words, and <Tab> stays LLeMbas's"
+layout "$A" "the four bars at 160×45, 100×30 and 80×24, the keys, what is remembered, the terminal's user var"
+check "the plugin alone, in a Neovim without the distribution, loads and has no bars unless asked" \
+  bash -c 'cd "$1" && env -i PATH="$PATH" HOME="$2" XDG_STATE_HOME="$2/plain-state" TERM=dumb "$3" --headless -u NONE -i NONE --cmd "set rtp+=nvim" \
+    -c "runtime plugin/llembas.lua" \
+    -c "lua require([[llembas]]).setup({}); assert(vim.o.tabline == [[]] and vim.fn.maparg([[<C-S-A>]], [[n]]) == [[]] and #vim.api.nvim_list_wins() == 1); require([[llembas]]).setup({ bars = true }); assert(vim.o.tabline:find([[llembas.layout]], 1, true) and vim.fn.maparg([[<C-S-A>]], [[n]], false, true).desc)" \
+    -c "qa!" 2>&1 | { ! grep -q .; }' _ "$REPO" "$WORK" "$SYSTEM_NVIM"
 attempt as "$A" "$A/.local/bin/llembas-ide" doctor
 out="$OUT"
 passes "doctor finds the installation sound"
@@ -361,6 +377,8 @@ passes "installs from the release, with the pinned Neovim downloaded and the gra
   check "it is the IDE's own copy" test -x "$B/.local/share/llembas-ide/nvim/bin/nvim"
   report_headless "headless start on the pinned Neovim with compiled grammars" "$(headless "$B" 1 IDE_TEST_FIRST=1 || true)"
   typing "$B" "typing on the pinned Neovim: the completion menu opens, and <Tab> stays LLeMbas's"
+  layout "$B" "the four bars on the pinned Neovim"
+  check "the plugin on its own passes its whole suite (scripts/test-nvim.sh)" scripts/test-nvim.sh
   attempt as "$B" "$B/.local/bin/llembas-ide" doctor
 out="$OUT"
 passes "doctor finds it sound"

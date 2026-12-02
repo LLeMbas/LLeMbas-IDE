@@ -1,11 +1,15 @@
 -- Every key the IDE adds, in one table: the mappings, the hints that appear after <Space>, the
 -- cheat sheet (:LLeMbasIdeKeys) and the table in the README are all made from it.
 -- The leader is <Space>. Neovim's own keys are unchanged unless listed here.
+--
+-- LLeMbas's own keys are not written here a second time: they are the LLeMbas plugin's key table
+-- (lua/llembas/keys.lua), which maps them, feeds the bottom bar, and is read below for the cheat
+-- sheet. Each action there has two forms: a chord (Ctrl+Shift+A …) that arrives from a terminal
+-- with the kitty keyboard protocol, and a key after <Space>l that always arrives.
 local M = {}
 
 local function pick(name, opts) return function() require("mini.pick").builtin[name](opts) end end
 local function extra(name, opts) return function() require("mini.extra").pickers[name](opts) end end
-local function ll(command) return require("llembas_ide.llembas").cmd(command) end
 local function problem(count)
   return function()
     if vim.diagnostic.jump then return vim.diagnostic.jump({ count = count, float = true }) end
@@ -33,8 +37,8 @@ M.map = {
   { "n", "<Leader><Space>", pick("files"), "Find a file", "Find" },
   { "n", "<Leader>/", pick("grep_live"), "Search in files (needs rg)", "Find" },
   { "n", "<Leader>,", pick("buffers"), "Switch buffer", "Find" },
-  { "n", "<Leader>e", function() require("mini.files").open(vim.api.nvim_buf_get_name(0)) end, "File explorer at this file", "Find" },
-  { "n", "<Leader>E", function() require("mini.files").open(vim.fn.getcwd()) end, "File explorer at the working directory", "Find" },
+  { "n", "<Leader>e", function() require("llembas.layout").toggle("tree") end, "File tree (the left bar), show and hide", "Find" },
+  { "n", "<Leader>E", function() require("mini.files").open(vim.api.nvim_buf_get_name(0)) end, "Directories side by side, at this file (edit them like text)", "Find" },
   { "n", "<Leader>ff", pick("files"), "Find a file", "Find" },
   { "n", "<Leader>fg", pick("grep_live"), "Search in files (needs rg)", "Find" },
   { "n", "<Leader>fw", function() require("mini.pick").builtin.grep({ pattern = vim.fn.expand("<cword>") }) end, "Search the word under the cursor", "Find" },
@@ -75,23 +79,7 @@ M.map = {
   { "n", "<Leader>ga", mod("llembas_ide.git", "stage_hunk"), "Stage the change under the cursor", "Git" },
   { "n", "<Leader>gr", mod("llembas_ide.git", "reset_hunk"), "Undo the change under the cursor", "Git" },
   { "n", "<Leader>gb", function() require("mini.git").show_at_cursor() end, "Who changed this line, and the commit", "Git" },
-  -- LLeMbas
-  { "n", "<Leader>ll", ll("LLeMbas"), "Chat panel, open and close", "LLeMbas" },
-  { { "n", "x" }, "<Leader>la", ":LLeMbasAsk ", "Ask about the line or the selection (type the question)", "LLeMbas" },
-  { { "n", "x" }, "<Leader>le", ":LLeMbasEdit ", "Have the line or the selection rewritten (type how)", "LLeMbas" },
-  { { "n", "x" }, "<Leader>lx", ":LLeMbasExplain<CR>", "Explain the line or the selection", "LLeMbas" },
-  { "n", "<Leader>lg", ":LLeMbasGenerate ", "Generate code at the cursor (type what)", "LLeMbas" },
-  { "n", "<Leader>lf", ll("LLeMbasFix"), "Fix this file's problems", "LLeMbas" },
-  { "n", "<Leader>lt", mod("llembas_ide.llembas", "toggle_autocomplete"), "Suggestions as you type, on and off", "LLeMbas" },
-  { "n", "<Leader>lm", ll("LLeMbasMode"), "Change the mode", "LLeMbas" },
-  { "n", "<Leader>lM", ll("LLeMbasModel"), "Change the model", "LLeMbas" },
-  { "n", "<Leader>ls", ll("LLeMbasSessions"), "Earlier conversations", "LLeMbas" },
-  { "n", "<Leader>ln", ll("LLeMbasNew"), "New conversation", "LLeMbas" },
-  { "n", "<Leader>lc", ll("LLeMbasCommands"), "Commands and skills", "LLeMbas" },
-  { "n", "<Leader>lS", ll("LLeMbasStatus"), "Status", "LLeMbas" },
-  { "n", "<Leader>l.", ll("LLeMbasStop"), "Stop the running turn", "LLeMbas" },
-  { "n", "<Leader>li", mod("llembas_ide.llembas", "sign_in"), "Sign in", "LLeMbas" },
-  { "n", "<Leader>l?", ll("LLeMbasHelp"), "The plugin's commands and keys", "LLeMbas" },
+  -- (LLeMbas: the plugin's own key table; see the top of this file.)
   -- Sessions
   { "n", "<Leader>sr", mod("llembas_ide.sessions", "restore"), "Restore this directory's session", "Session" },
   { "n", "<Leader>sw", mod("llembas_ide.sessions", "save"), "Save the session now", "Session" },
@@ -123,9 +111,7 @@ M.lsp = {
 
 -- Keys that are not the IDE's mappings but belong on the cheat sheet: plugins' and Neovim's own.
 M.also = {
-  { "i", "<Tab>", "Accept LLeMbas's suggestion (the grey text)", "Typing" },
-  { "i", "<M-Right>", "Accept one word of it", "Typing" },
-  { "i", "<M-\\>", "Ask for a suggestion now", "Typing" },
+  { "i", "<M-\\>", "Ask LLeMbas for a suggestion now (accepting one: under LLeMbas, below)", "Typing" },
   { "i", "<C-n> <C-p>", "Move in the completion menu (also <Down> <Up>)", "Typing" },
   { "i", "<CR>", "Take the menu entry you moved to; otherwise a new line", "Typing" },
   { "i", "<C-y>", "Take the menu's first entry", "Typing" },
@@ -136,14 +122,55 @@ M.also = {
   { "n", "K", "Documentation of the symbol under the cursor", "Editing" },
   { "n", "gd gD gI gy", "Definition, declaration, implementation, type (with a language server)", "Editing" },
   { "n", "]g [g", "Next and previous git change (]G [G: last and first)", "Git" },
-  { "n", "ga gr", "Accept or reject LLeMbas's proposed change (gA gR: all; ]h [h: move)", "LLeMbas" },
 }
+
+--- LLeMbas's keys, from the plugin's table: { keys, where, what it does } for the cheat sheet.
+--- Both forms of an action are in the one cell, the chord first.
+local WHERE = {
+  tree = "the tree", settings = "the settings lines", prompt = "the prompt", chat = "the transcript",
+  change = "a proposed change", suggestion = "insert, with a suggestion",
+}
+function M.llembas_rows()
+  local ok, keys = pcall(require, "llembas.keys")
+  if not ok then return {} end
+  local out = {}
+  for _, r in ipairs(keys.rows()) do
+    local both = {}
+    if r.chord then both[#both + 1] = r.chord end
+    if r.alt ~= "" then both[#both + 1] = r.alt end
+    local where = WHERE[r.where]
+    if not where then
+      local names = {}
+      for _, m in ipairs(r.modes) do names[#names + 1] = ({ n = "normal", x = "visual", i = "insert" })[m] or m end
+      where = table.concat(names, ", ")
+    end
+    if #both > 0 then out[#out + 1] = { table.concat(both, " or "), where, r.desc } end
+  end
+  return out
+end
 
 local function modes(m) return type(m) == "table" and m or { m } end
 
 --- Bindings given more than once (the same mode and keys), as text. Empty when the map is sound.
 function M.duplicates()
   local seen, dup = {}, {}
+  -- LLeMbas's keys that are mapped everywhere count too: nothing here may take one of them.
+  local ok, llembas = pcall(require, "llembas.keys")
+  for _, k in ipairs(ok and llembas.table or {}) do
+    if k.run and not k.virtual then
+      local function take(mode, lhs)
+        seen[mode .. " " .. vim.api.nvim_replace_termcodes(llembas.lhs(lhs), true, true, true)] = true
+      end
+      for _, lhs in ipairs(type(k.chord) == "table" and k.chord or { k.chord }) do
+        for _, mode in ipairs({ "n", "x", "i" }) do take(mode, lhs) end
+      end
+      if not k.scope then
+        for _, lhs in ipairs(llembas.alts(k)) do
+          for _, mode in ipairs(k.modes or { "n" }) do take(mode, lhs) end
+        end
+      end
+    end
+  end
   for _, list in ipairs({ M.map, M.lsp }) do
     for _, k in ipairs(list) do
       for _, mode in ipairs(modes(k[1])) do
@@ -184,7 +211,15 @@ function M.sections()
   for _, k in ipairs(M.map) do add(k[5], k[2], k[1], k[4]) end
   for _, k in ipairs(M.also) do if k[4] ~= "Typing" and k[4] ~= "Editing" then add(k[4], k[2], k[1], k[3]) end end
   local out = {}
-  for _, name in ipairs(order) do table.insert(out, { name, by[name] }) end
+  for _, name in ipairs(order) do
+    table.insert(out, { name, by[name] })
+    -- LLeMbas's own section stands after Git, where it always stood.
+    if name == "Git" then
+      local rows = {}
+      for _, r in ipairs(M.llembas_rows()) do table.insert(rows, { shown(r[1]), r[2], r[3] }) end
+      if #rows > 0 then table.insert(out, { "LLeMbas", rows }) end
+    end
+  end
   return out
 end
 
@@ -207,15 +242,23 @@ function M.show()
   for _, s in ipairs(M.sections()) do
     table.insert(lines, s[1])
     table.insert(titles, #lines - 1)
+    -- The keys' column is as wide as this section's longest, so every row of it shares one edge.
+    local kw, ww = 16, 16
     for _, r in ipairs(s[2]) do
-      table.insert(lines, ("  %-16s %-16s %s"):format(r[1], r[2], r[3]))
+      kw, ww = math.max(kw, vim.fn.strdisplaywidth(r[1])), math.max(ww, vim.fn.strdisplaywidth(r[2]))
+    end
+    for _, r in ipairs(s[2]) do
+      table.insert(lines, "  " .. r[1] .. (" "):rep(kw - vim.fn.strdisplaywidth(r[1]) + 1) .. r[2] .. (" "):rep(ww - vim.fn.strdisplaywidth(r[2]) + 1) .. r[3])
     end
     table.insert(lines, "")
   end
   local buf = require("llembas_ide.ui").page("LLeMbas IDE: keys", lines)
   for _, l in ipairs(titles) do vim.api.nvim_buf_add_highlight(buf, -1, "Title", l, 0, -1) end
   for i = 2, #lines - 1 do
-    if lines[i + 1]:sub(1, 2) == "  " then vim.api.nvim_buf_add_highlight(buf, -1, "LLeMbasIdeKey", i, 2, 18) end
+    if lines[i + 1]:sub(1, 2) == "  " then
+      local keys_end = lines[i + 1]:find("  ", 3, true) or 18
+      vim.api.nvim_buf_add_highlight(buf, -1, "LLeMbasIdeKey", i, 2, keys_end)
+    end
   end
 end
 

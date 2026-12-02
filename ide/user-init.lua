@@ -21,3 +21,19 @@
 -- Your own plugins: put each in ~/.config/llembas-ide/pack/user/start/<name>/ (git clone it
 -- there yourself) and set it up here. The IDE never installs or updates them.
 --   require("some_plugin").setup({})
+--
+-- The four bars (top, bottom, the tree on the left, LLeMbas on the right). Each can be switched
+-- off, and the side bars have widths; what you then switch by key in a directory is remembered
+-- for that directory (the LLeMbas menu forgets it again). See :help llembas-bars.
+--   require("llembas").setup({ bars = { top = true, bottom = true, tree = true, chat = true,
+--                                       tree_width = 26, chat_width = 42 } })
+--   require("llembas").setup({ bars = false })    -- no bars at all: the plain chat panel
+--
+-- LLeMbas's keys are one table (:help llembas-keys). Change an entry, then map again:
+--   local keys = require("llembas.keys")
+--   keys.by_id.ask.chord = "<F2>"                  -- instead of Ctrl+Shift+A
+--   keys.by_id.tree.alt = "<Leader>t"              -- instead of <Space>lb
+--   require("llembas").setup({ keys = { prefix = "<Leader>l" } })
+-- When your terminal reports Ctrl+Shift chords and the bottom bar still shows the <Space> keys
+-- (or the other way round), say which it is:
+--   require("llembas").setup({ keys = { chords = true } })

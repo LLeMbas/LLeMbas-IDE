@@ -23,6 +23,9 @@ local function diff() return require("llembas.diff") end
 --- bar     where the bottom bar shows it, with its priority there (1 first; cut from the end):
 ---         { code = 1 } or { tree = { 6, "code" } } to say another word there.
 --- show    how the keys are written in the bar when that is not the key's own name.
+--- virtual a line of the bar that stands for keys bound elsewhere (two entries' keys in one, or
+---         Neovim's own arrows); `sheet = false` keeps it out of a cheat sheet that has the others.
+--- free    needs no agent: a distribution's guard is not asked.
 M.table = {
   -- From the code to the chat, with what you are on.
   { id = "ask", chord = "<C-S-A>", alt = "<Prefix>a", modes = { "n", "x" }, label = "ask",
@@ -89,7 +92,7 @@ M.table = {
   { id = "right", alt = "<M-Right>", modes = { "n", "i" }, label = "bars", show = "Alt+→", free = true,
     desc = "To the bar on the right: tree, code, chat", run = function() layout().go(1) end,
     bar = { tree = { 6, "code" } } },
-  { id = "bars", alt = { "<M-Left>", "<M-Right>" }, virtual = true, label = "bars", show = "Alt+←→",
+  { id = "bars", alt = { "<M-Left>", "<M-Right>" }, virtual = true, sheet = false, label = "bars", show = "Alt+←→",
     desc = "Move between the tree, the code and the chat", bar = { code = 5 } },
 
   -- Conversations.
@@ -258,10 +261,10 @@ function M.rows()
   for _, k in ipairs(M.table) do
     local alts = {}
     for _, a in ipairs(M.alts(k)) do alts[#alts + 1] = M.lhs(a) end
-    out[#out + 1] = {
+    if k.sheet ~= false then out[#out + 1] = {
       id = k.id, chord = list(k.chord)[1], alt = table.concat(alts, " "),
       where = k.scope or "everywhere", desc = k.desc, modes = k.modes or { "n" },
-    }
+    } end
   end
   return out
 end

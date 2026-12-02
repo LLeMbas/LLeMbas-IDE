@@ -5,7 +5,17 @@ local M = {}
 
 M.loaded = false
 
-function M.has_cli() return vim.fn.executable("lembas") == 1 end
+--- Whether the agent's program can be started: `lembas` on PATH or where its installer puts it,
+--- or whatever `cmd` was set to.
+function M.has_cli()
+  local ok, llembas = pcall(require, "llembas")
+  if ok and type(llembas._command) == "function" then return llembas._command() ~= nil end
+  return vim.fn.executable("lembas") == 1
+end
+
+--- The layout LLeMbas IDE starts with: all four bars. `lua/user/init.lua` changes it with
+--- require("llembas").setup({ bars = { … } }); see |llembas-bars|.
+M.bars = { top = true, bottom = true, tree = true, chat = true, tree_width = 26, chat_width = 42 }
 
 function M.setup()
   local ok, llembas = pcall(require, "llembas")
@@ -16,6 +26,17 @@ function M.setup()
   llembas.setup({
     -- Without the CLI the IDE is an editor and stays quiet: no suggestions are asked for.
     complete = { auto = M.has_cli() },
+    -- The keys are the plugin's own table, mapped in both forms; an action that needs the agent
+    -- says what is missing instead of failing when there is no CLI.
+    keys = {
+      prefix = "<Leader>l",
+      guard = function()
+        if M.has_cli() then return true end
+        M.sign_in()
+        return false
+      end,
+    },
+    bars = vim.deepcopy(M.bars),
   })
   M.loaded = true
 end
@@ -30,13 +51,6 @@ end
 function M.autocomplete_on()
   local ok, llembas = pcall(require, "llembas")
   return ok and type(llembas.config) == "table" and type(llembas.config.complete) == "table" and llembas.config.complete.auto == true
-end
-
-function M.toggle_autocomplete()
-  if not M.loaded then return vim.notify("LLeMbas: the plugin is not installed", vim.log.levels.WARN) end
-  if not M.has_cli() then return M.sign_in() end
-  vim.cmd("LLeMbasAutocomplete " .. (M.autocomplete_on() and "off" or "on"))
-  pcall(vim.cmd.redrawstatus)
 end
 
 --- For the statusline: what LLeMbas is doing, in a few characters.

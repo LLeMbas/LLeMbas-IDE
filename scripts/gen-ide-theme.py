@@ -315,6 +315,31 @@ GROUPS = [
     ("LLeMbasIdeWarn", "warning", None, ""),
     ("LLeMbasIdeStatus", "leaf", "surface_raised", ""),
     ("LLeMbasIdeStatusOff", "ink_faint", "surface_raised", ""),
+    # --- the layout: the top and the bottom bar share one ground, so no cell stands out by it ---
+    ("LLeMbasBar", "ink_muted", "surface_raised", ""),
+    ("LLeMbasBarKey", "leaf", "surface_raised", "bold"),
+    ("LLeMbasBarTitle", "ink", "surface_raised", "bold"),
+    ("LLeMbasBarSeparator", "border_strong", "surface_raised", ""),
+    ("LLeMbasBarFact", "ink_faint", "surface_raised", ""),
+    ("LLeMbasBarIdle", "leaf", "surface_raised", ""),
+    ("LLeMbasBarBusy", "warning", "surface_raised", "bold"),
+    ("LLeMbasBarWaiting", "accent", "surface_raised", "bold"),
+    ("LLeMbasBarOff", "ink_faint", "surface_raised", ""),
+    ("LLeMbasBarVim", "ink", "surface_active", ""),
+    # --- the prompt, the settings lines, the tree ---
+    ("LLeMbasPromptPrefix", "leaf", None, "bold"),
+    ("LLeMbasChip", "accent", "accent_soft", ""),
+    ("LLeMbasLineLabel", "ink_faint", None, ""),
+    ("LLeMbasLineValue", "ink", None, ""),
+    ("LLeMbasLineOff", "ink_faint", None, "italic"),
+    ("LLeMbasLineCurrent", "leaf", None, "bold"),
+    ("LLeMbasTreeDirectory", "accent", None, ""),
+    ("LLeMbasTreeCurrent", None, "surface_active", "bold"),
+    ("LLeMbasTreeChanged", "warning", None, ""),
+    ("LLeMbasTreeAdded", "success", None, ""),
+    ("LLeMbasTreeNew", "leaf", None, ""),
+    ("LLeMbasTreeDeleted", "danger", None, ""),
+    ("LLeMbasTreeConflict", "danger", None, "bold"),
 ]
 
 # The terminal's sixteen colours, by palette name.

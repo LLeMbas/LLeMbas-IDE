@@ -12,7 +12,7 @@ M.actions = {
   { "f", "Find a file", function() require("mini.pick").builtin.files() end },
   { "r", "Recent files", function() require("mini.extra").pickers.oldfiles() end },
   { "s", "Restore this directory's session", function() require("llembas_ide.sessions").restore() end },
-  { "l", "LLeMbas chat", function() require("llembas_ide.llembas").cmd("LLeMbas")() end },
+  { "l", "LLeMbas chat", function() require("llembas_ide.llembas").cmd("LLeMbasPrompt")() end },
   { "i", "Sign in to LLeMbas", function() require("llembas_ide.llembas").sign_in() end },
   { "k", "Keys", function() require("llembas_ide.keys").show() end },
   { "d", "Check the installation", function() vim.cmd("LLeMbasIdeDoctor") end },
@@ -124,9 +124,12 @@ function M.open(welcome)
     vim.keymap.set("n", a[1], act(a[3]), { buffer = buf, nowait = true, silent = true, desc = a[2] })
   end
   local group = vim.api.nvim_create_augroup("llembas_ide_dashboard_" .. buf, { clear = true })
-  vim.api.nvim_create_autocmd("VimResized", {
+  -- Drawn again when the screen changes size, and when the bars beside it have been laid out.
+  vim.api.nvim_create_autocmd({ "VimResized", "User" }, {
     group = group,
-    callback = function()
+    pattern = { "*", "LLeMbasLayout" },
+    callback = function(ev)
+      if ev.event == "User" and ev.match ~= "LLeMbasLayout" then return end
       local w = vim.fn.bufwinid(buf)
       if w ~= -1 then draw(buf, w, welcome == true) end
     end,

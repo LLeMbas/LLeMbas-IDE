@@ -2,10 +2,11 @@
 
 A complete Neovim editor with LLeMbas built in, installed by one script.
 
-It is stock Neovim, a pinned release, with a ready configuration: file explorer, fuzzy finder,
-Treesitter highlighting, language servers, a completion menu, git signs and diffs, a statusline
-and a line of open buffers, key hints, a terminal, sessions, and the LLeMbas plugin for chat,
-asking about code, rewriting and suggestions as you type. It keeps to itself: its own
+It is stock Neovim, a pinned release, with a ready configuration: four bars around the code (what
+LLeMbas is doing at the top, the keys for where you are at the bottom, the file tree on the left,
+LLeMbas's settings, chat and prompt on the right), a fuzzy finder, Treesitter highlighting,
+language servers, a completion menu, git signs and diffs, key hints, a terminal, sessions, and
+the LLeMbas plugin for chat, asking about code, rewriting and suggestions as you type. It keeps to itself: its own
 `NVIM_APPNAME`, its own directories. A Neovim configuration of your own in `~/.config/nvim` is
 never read and never written.
 
@@ -91,23 +92,100 @@ does: a new version of the IDE carries new pins.
 - **Formatting** happens when you ask (`<Space>cf`), with a formatter that is installed, or the
   language server.
 
+## The screen
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ ● idle  │ fix config loader │ flash · manual · high │ ctx 12% │ AC on │  top bar
+├────────────┬──────────────────────────────────┬──────────────────────┤
+│ ▾ src/     │  1  fn main() {                  │ model         flash  │  the settings, live:
+│   ▸ api/   │  2      let cfg = Config::load() │ mode          manual │  Enter on a line opens
+│     main.rs│  3      run(cfg)                 │ effort        high   │  its choices right there
+│     lib.rs │  4  }                            │ autocomplete  on     │
+│ ▸ tests/   │  5                               ├──────────────────────┤
+│   Cargo.to…│  6  fn run(cfg: Config) {        │ ## You               │  the chat
+│   README.md│  7      ...                      │ why does load …      │
+│            │                                  ├──────────────────────┤
+│            │                                  │  main.rs:2-3         │  what comes along
+│            │                                  │ ask ›     _          │  the prompt
+├────────────┴──────────────────────────────────┴──────────────────────┤
+│ ^⇧A ask · Tab accept suggestion · ^⇧P menu · Alt+←→ bars   NOR  3:9   │  bottom bar
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **Top bar.** What LLeMbas is doing (idle, thinking, tools, writing, waiting for you, not signed
+  in, no CLI, AI off), the conversation's title, model · mode · effort, how full the model's
+  context is, suggestions on or off, and at the right end the git branch and the file's problems
+  when there is room. Every cell has a fixed width; the title takes what is left and is cut with
+  an ellipsis.
+- **Bottom bar.** The keys you need most *where the focus is*: it changes as you move between the
+  code, the tree, the prompt, the settings lines, the transcript, and a proposed change. It is
+  made from the same table that maps the keys, so it cannot show a key that is not bound, and it
+  is cut from the end to fit, never wrapped. At its right end is Neovim's own state: the mode,
+  `+` for unsaved changes, the macro being recorded, the search count, the line and column, and
+  the pending operator.
+- **The tree** (left). Open by default, 26 columns. The file you are in is followed and marked.
+  `Enter` opens a file and opens or closes a directory (`→`/`←` too), `a` makes a file — or a
+  directory when the name ends in `/` — `r` renames or moves, `d` deletes after asking (into the
+  trash where the system has one), `/` filters as you type, `.` shows hidden files. One mark per
+  row says its git state (`M` changed, `A` added, `?` new, `D` deleted, `!` conflict, `•` a
+  directory with changes inside).
+- **The right bar.** At the top the settings as they are now; move there and press `Enter` on a
+  line to open its choices under it, `Enter` again to take one. Under them the conversation, and
+  at the bottom the prompt. The prompt's first line begins with what `Enter` will do: `ask ›`,
+  `rewrite ›` or `add ›`.
+
+**From the code to LLeMbas.** `Ctrl+Shift+A` (or `<Space>la`) goes to the prompt and takes along
+what you are on: the selection, or else the cursor's line. Its name is shown above the prompt
+(`main.rs:12-18`). In an empty prompt `Tab` switches what `Enter` does with it:
+
+| The prompt says | Enter |
+|---|---|
+| `ask ›` | sends the question to the chat, with what came along as context |
+| `rewrite ›` | has those lines rewritten; the result is shown in the file as changes to accept or reject |
+| `add ›` | has new code written at that point, shown the same way |
+
+Nothing is written into a file until you accept it (`Ctrl+Shift+Y`, or `ga`; `Ctrl+Shift+J` or
+`gr` rejects). With text in the prompt `Tab` is Neovim's own Tab. `Enter` sends, `Ctrl+J` makes a
+new line, `Esc` goes back to the code.
+
+**Narrow and low screens.** When the code would be left with fewer than 60 columns the right bar
+folds away, then the tree; `Ctrl+Shift+D` and `Ctrl+Shift+E` (or `Alt+→` / `Alt+←`) bring them
+back at any width. The top and bottom bars drop their least needed cells. Under 18 rows the
+settings lines make room for the chat.
+
+**What is remembered.** The mode, the effort, suggestions on or off, LLeMbas on or off, which
+bars are shown and how wide the side bars are: per working directory, in
+`~/.local/state/llembas-ide/llembas/settings.json`. A directory that has chosen nothing takes
+the machine-wide values, which *Make these settings the default for every directory* in the menu
+(`Ctrl+Shift+P`) sets from where you are. The models are not kept here: the LLeMbas CLI remembers
+the model last used in a directory, and your account the autocomplete model.
+
 ## Keys
 
 The leader key is `<Space>`. Press it and wait: the next keys are shown. `:LLeMbasIdeKeys` (or
 `<Space>ik`) shows this list in the editor.
 
+**LLeMbas's keys have two forms.** The chords — `Ctrl+Shift+A` and the rest, the same as in the
+LLeMbas terminal — reach Neovim only from a terminal that reports such keys distinctly (the kitty
+keyboard protocol: kitty, Ghostty, foot, WezTerm with it switched on, and the LLeMbas terminal,
+which hands its own chords through while the IDE is in front). The other form, a key after
+`<Space>l`, arrives everywhere. Both are always mapped. The bottom bar shows the chords once one
+has arrived from your terminal (that is remembered) or the terminal is one known to report them,
+and the `<Space>` keys otherwise; `keys = { chords = true }` or `false` in your own file settles
+it by hand.
+
 The completion menu and LLeMbas's suggestions share insert mode and never want the same key:
-`<Tab>` only ever accepts LLeMbas's grey suggestion; the menu is moved in with `<C-n>`/`<C-p>`
-and taken with `<CR>` (the entry you moved to) or `<C-y>` (the first one).
+`<Tab>` accepts LLeMbas's grey suggestion when one is shown and is a plain Tab otherwise; the menu
+is moved in with `<C-n>`/`<C-p>` and taken with `<CR>` (the entry you moved to) or `<C-y>` (the
+first one). In an empty prompt `<Tab>` switches ask, rewrite, add; no menu opens over the prompt.
 
 <!-- keys:begin -->
 **Typing**
 
 | Keys | In | What it does |
 |---|---|---|
-| `<Tab>` | insert | Accept LLeMbas's suggestion (the grey text) |
-| `<M-Right>` | insert | Accept one word of it |
-| `<M-\>` | insert | Ask for a suggestion now |
+| `<M-\>` | insert | Ask LLeMbas for a suggestion now (accepting one: under LLeMbas, below) |
 | `<C-n> <C-p>` | insert | Move in the completion menu (also <Down> <Up>) |
 | `<CR>` | insert | Take the menu entry you moved to; otherwise a new line |
 | `<C-y>` | insert | Take the menu's first entry |
@@ -130,8 +208,8 @@ and taken with `<CR>` (the entry you moved to) or `<C-y>` (the first one).
 | `<Space><Space>` | normal | Find a file |
 | `<Space>/` | normal | Search in files (needs rg) |
 | `<Space>,` | normal | Switch buffer |
-| `<Space>e` | normal | File explorer at this file |
-| `<Space>E` | normal | File explorer at the working directory |
+| `<Space>e` | normal | File tree (the left bar), show and hide |
+| `<Space>E` | normal | Directories side by side, at this file (edit them like text) |
 | `<Space>ff` | normal | Find a file |
 | `<Space>fg` | normal | Search in files (needs rg) |
 | `<Space>fw` | normal | Search the word under the cursor |
@@ -194,23 +272,55 @@ and taken with `<CR>` (the entry you moved to) or `<C-y>` (the first one).
 
 | Keys | In | What it does |
 |---|---|---|
-| `<Space>ll` | normal | Chat panel, open and close |
-| `<Space>la` | normal, visual | Ask about the line or the selection (type the question) |
-| `<Space>le` | normal, visual | Have the line or the selection rewritten (type how) |
+| `<C-S-A> or <Space>la` | normal, visual | To the chat prompt; the selection, or else the cursor's line, comes along |
+| `<Space>le` | normal, visual | To the prompt, to have the selection or the line rewritten (shown as changes) |
+| `<Space>lg` | normal, visual | To the prompt, to have new code written at the cursor (shown as changes) |
 | `<Space>lx` | normal, visual | Explain the line or the selection |
-| `<Space>lg` | normal | Generate code at the cursor (type what) |
 | `<Space>lf` | normal | Fix this file's problems |
-| `<Space>lt` | normal | Suggestions as you type, on and off |
-| `<Space>lm` | normal | Change the mode |
-| `<Space>lM` | normal | Change the model |
+| `<Tab>` | insert, with a suggestion | Accept the suggestion (the grey text); without one, Neovim's own Tab |
+| `<M-Right>` | insert, with a suggestion | Accept one word of the suggestion |
+| `<C-M-a> or <Space>lt` | normal | Suggestions as you type, on and off |
+| `<C-M-m> or <Space>lC` | normal | Choose the model that writes suggestions |
+| `<C-S-P> or <Space>lp` | normal | The LLeMbas menu: every command and every setting |
+| `<C-Tab> or <Space>lm` | normal | Switch the mode |
+| `<C-S-M> or <Space>lM` | normal | Choose the model |
+| `<Space>lE` | normal | Choose the effort |
+| `<C-S-I> or <Space>lI` | normal | LLeMbas on and off (off: a plain editor, nothing is sent) |
+| `<C-S-G> or <Space>l.` | normal | Stop the running turn |
+| `<C-S-Y> or ga` | a proposed change | Accept the proposed change under the cursor |
+| `<C-S-J> or gr` | a proposed change | Reject the proposed change under the cursor |
+| `]h` | a proposed change | The next proposed change |
+| `[h` | a proposed change | The previous proposed change |
+| `<M-C-S-Y> or gA` | a proposed change | Accept every proposed change in the file |
+| `gR` | a proposed change | Reject every proposed change in the file |
+| `<C-S-E> or <Space>lb` | normal | The file tree, show and hide |
+| `<C-S-D> or <Space>ll` | normal | The chat (the right bar), show and hide |
+| `<M-Left>` | normal, insert | To the bar on the left: chat, code, tree |
+| `<M-Right>` | normal, insert | To the bar on the right: tree, code, chat |
 | `<Space>ls` | normal | Earlier conversations |
 | `<Space>ln` | normal | New conversation |
 | `<Space>lc` | normal | Commands and skills |
 | `<Space>lS` | normal | Status |
-| `<Space>l.` | normal | Stop the running turn |
 | `<Space>li` | normal | Sign in |
 | `<Space>l?` | normal | The plugin's commands and keys |
-| `ga gr` | normal | Accept or reject LLeMbas's proposed change (gA gR: all; ]h [h: move) |
+| `<CR> <Right> l` | the tree | Open the file; open or close the directory (→ opens, ← closes) |
+| `<Left> h` | the tree | Close the directory, or go to the one above |
+| `a` | the tree | New file, or directory with a / at the end |
+| `r` | the tree | Rename or move |
+| `d` | the tree | Delete, after asking (to the trash where there is one) |
+| `/` | the tree | Filter by name as you type (empty: everything again) |
+| `.` | the tree | Hidden files, show and hide |
+| `R` | the tree | Read the directory again |
+| `<CR>` | the settings lines | Open the line's choices, or take the one under the cursor |
+| `<Up> <Down>` | the settings lines | Move between the lines and the choices |
+| `<Esc>` | the settings lines | Close the choices; from the lines, back to the code |
+| `<CR>` | the prompt | Send (while a turn runs: steer it) |
+| `<Tab>` | the prompt | In an empty prompt: what Enter will do — ask, rewrite, add |
+| `<C-j>` | the prompt | A new line in the prompt |
+| `<Esc>` | the prompt | Back to the code |
+| `<CR>` | the transcript | Open the file:line under the cursor |
+| `K` | the transcript | What the tool on this line printed |
+| `i` | the transcript | To the prompt |
 
 **Session**
 
@@ -249,8 +359,11 @@ and taken with `<CR>` (the entry you moved to) or `<C-y>` (the first one).
 <!-- keys:end -->
 
 `<S-h>` and `<S-l>` replace Neovim's "top and bottom of the window" motions, `s` belongs to
-surround, and `<Esc>` in normal mode also clears the search highlight. Everything else of
-Neovim's is as it was.
+surround, and `<Esc>` in normal mode also clears the search highlight. `<M-Left>` and `<M-Right>`
+move between the bars. Everything else of Neovim's is as it was.
+
+The open buffers have no line of their own while the top bar is shown: `<Space>,` lists them,
+`<S-h>` and `<S-l>` go through them, and the tree marks the one you are in.
 
 ## Make it yours
 
@@ -258,6 +371,33 @@ Neovim's is as it was.
 sets wins: options, keys, the theme (`vim.o.background = "light"`, or another colourscheme
 altogether), the LLeMbas plugin's settings (`require("llembas").setup({ … })`, see
 `:help llembas-setup`), more language servers (`vim.lsp.enable("name")`).
+
+**The bars** are one table. Each can be switched off and the side bars have widths:
+
+```lua
+require("llembas").setup({ bars = {
+  top = true, bottom = true,      -- off: the IDE's line of open buffers / its statusline instead
+  tree = true, chat = true,       -- whether the side bars are open when a directory is new to you
+  tree_width = 26, chat_width = 42,
+  min_code = 60,                  -- the side bars fold away below this many columns of code
+} })
+require("llembas").setup({ bars = false })   -- none of it: one window and the plain chat panel
+```
+
+What you then switch by key in a directory is remembered for that directory and holds over the
+table; the menu's *Forget what this directory chose for itself* takes it back.
+
+**LLeMbas's keys** are one table too (`:help llembas-keys`). Change an entry and map again, and
+the bottom bar, the menu and this list follow:
+
+```lua
+local keys = require("llembas.keys")
+keys.by_id.ask.chord = "<F2>"          -- instead of Ctrl+Shift+A
+keys.by_id.tree.alt = "<Leader>t"      -- instead of <Space>lb
+require("llembas").setup({ keys = { prefix = "<Leader>l" } })
+```
+
+Any other key is Neovim's own to map (`vim.keymap.set`), and what you map there wins.
 
 Your own plugins go in `~/.config/llembas-ide/pack/user/start/<name>/`: clone each there
 yourself and set it up in your file. The IDE loads them and never installs or updates them.
@@ -294,6 +434,13 @@ settings unless you say otherwise, and touches nothing else.
   installed and signed in, and send the text around the cursor to your server; `<Space>lt`
   turns them off, and `complete = { auto = false }` in your settings keeps them off.
 - **A language server** you installed runs locally; what it does on the network is its own.
+- **LLeMbas off** (`Ctrl+Shift+I`, `<Space>lI`) makes it a plain editor: the agent is stopped, no
+  suggestion is asked for, the chat is put away, and it stays so in that directory until you
+  switch it on.
+- **Inside the LLeMbas terminal** (`$LLEMBAS_TERM` or `$LLEMBAS_TTY` set) the IDE tells the
+  terminal that it is in front, by a user var (`llembas_ide=1`, cleared on the way out), so the
+  terminal passes its chords on. That goes to the terminal and no further; in any other terminal
+  nothing is written.
 
 What a model writes is shown as text and never run. Modelines and per-directory configuration
 files (`exrc`) are off, and a `Session.vim` lying in a project is not read.

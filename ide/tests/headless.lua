@@ -209,10 +209,18 @@ local function run()
   end)
 
   -- Bars.
-  check("the statusline and the tabline draw", function()
-    local s = vim.api.nvim_eval_statusline(require("mini.statusline").active(), {})
+  check("the top and the bottom bar are the layout's, and draw", function()
+    assert(vim.o.tabline:find("llembas.layout", 1, true) and vim.o.showtabline == 2, vim.o.tabline)
+    assert(vim.o.statusline:find("llembas.layout", 1, true) and vim.o.laststatus == 3, vim.o.statusline)
+    local top = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true })
+    eq(top.width, vim.o.columns, "the top bar's width")
+    assert(top.str:find("no conversation", 1, true), top.str)
+    local bottom = vim.api.nvim_eval_statusline(vim.o.statusline, {})
+    assert(bottom.str:find(" ask ", 1, true) and bottom.str:find("NOR", 1, true), bottom.str)
+  end)
+  check("the IDE's own statusline is ready to stand in for the bottom bar", function()
+    local s = vim.api.nvim_eval_statusline(require("llembas_ide.bars").active(), {})
     assert(#s.str > 0)
-    assert(vim.o.tabline:find("MiniTabline", 1, true), vim.o.tabline)
   end)
 
   -- Treesitter.

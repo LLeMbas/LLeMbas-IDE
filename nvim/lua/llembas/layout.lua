@@ -286,14 +286,20 @@ end
 
 local function floating(win) return vim.api.nvim_win_get_config(win).relative ~= "" end
 
+--- A window beside the code that is not where a file is opened: a terminal, a quickfix list.
+local function aside(win)
+  local bt = vim.bo[vim.api.nvim_win_get_buf(win)].buftype
+  return bt == "terminal" or bt == "quickfix" or bt == "prompt"
+end
+
 --- The window the code is in: the last one that had the focus and is not a bar.
 function M.code_win()
-  if Y.code and vim.api.nvim_win_is_valid(Y.code) and not is_bar(Y.code) and not floating(Y.code)
+  if Y.code and vim.api.nvim_win_is_valid(Y.code) and not is_bar(Y.code) and not floating(Y.code) and not aside(Y.code)
     and vim.api.nvim_win_get_tabpage(Y.code) == vim.api.nvim_get_current_tabpage() then
     return Y.code
   end
   for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if not is_bar(w) and not floating(w) then
+    if not is_bar(w) and not floating(w) and not aside(w) then
       Y.code = w
       return w
     end
@@ -358,6 +364,8 @@ function M.apply()
   if not ok then vim.schedule(function() vim.notify("LLeMbas: the bars could not be laid out: " .. tostring(err), vim.log.levels.WARN) end) end
   pcall(vim.cmd, "redrawtabline")
   pcall(vim.cmd, "redrawstatus")
+  -- The windows have their sizes: anything drawn to fit one may draw again.
+  pcall(vim.api.nvim_exec_autocmds, "User", { pattern = "LLeMbasLayout", modeline = false })
 end
 
 --- Whether a side bar is on the screen now.
@@ -566,7 +574,7 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "ModeChanged", "DiagnosticChanged", "RecordingEnter", "RecordingLeave" },
     { group = group, callback = function()
       local w = vim.api.nvim_get_current_win()
-      if not is_bar(w) and not floating(w) then Y.code = w end
+      if not is_bar(w) and not floating(w) and not aside(w) then Y.code = w end
       vim.schedule(redraw)
     end })
   vim.api.nvim_create_autocmd("VimResized", { group = group, callback = function()

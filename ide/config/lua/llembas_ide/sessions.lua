@@ -22,19 +22,30 @@ local function has_files()
   return false
 end
 
-function M.save(quiet)
+function M.save(quiet, leaving)
   if not has_files() then
     if not quiet then vim.notify("Session: no files are open") end
     return false
   end
+  -- A session holds the code's windows: the bars are put away while it is written, and are
+  -- laid out again by the layout itself, the next time as now.
+  local bars, layout = pcall(require, "llembas.layout")
+  if bars then
+    pcall(layout.remember_widths)
+    pcall(layout.hide)
+  end
   local ok, err = pcall(function() require("mini.sessions").write(M.name(), { verbose = false }) end)
+  if bars and not leaving then pcall(layout.apply) end
   if not quiet then vim.notify(ok and "Session saved for " .. vim.fn.getcwd() or "Session: " .. tostring(err)) end
   return ok
 end
 
 function M.restore()
   if not M.exists() then return vim.notify("Session: none saved for " .. vim.fn.getcwd()) end
+  local bars, layout = pcall(require, "llembas.layout")
+  if bars then pcall(layout.hide) end
   local ok, err = pcall(function() require("mini.sessions").read(M.name(), { verbose = false }) end)
+  if bars then vim.schedule(function() pcall(layout.apply) end) end
   if not ok then vim.notify("Session: " .. tostring(err), vim.log.levels.WARN) end
 end
 
@@ -57,7 +68,7 @@ function M.setup()
     group = vim.api.nvim_create_augroup("llembas_ide_sessions", { clear = true }),
     callback = function()
       if vim.g.llembas_ide_no_session then return end
-      M.save(true)
+      M.save(true, true)
     end,
   })
 end

@@ -18,6 +18,11 @@ COMMANDS                                                    *llembas-commands*
     In the prompt, <CR> in normal mode or <C-s> sends (or steers while busy),
     <C-c> stops the turn, <C-x><C-f> inserts @file, <C-x><C-o> inserts a
     /command, q closes the panel, g? opens help.
+    The prompt's first line begins with what <CR> will do: `ask ›`,
+    `rewrite ›` or `add ›` (|llembas-intent|). <Tab> in an empty prompt
+    switches between them; with text in the prompt it is Neovim's own <Tab>.
+    <C-j> is a new line. With the bars (|llembas-bars|) <CR> sends from
+    insert mode too and <Esc> goes back to the code.
     In the transcript, <CR> or gf opens file:line under the cursor, K inspects
     tool output in a float, y yanks the fenced code block under the cursor, i
     jumps into the prompt, q closes.
@@ -41,6 +46,37 @@ COMMANDS                                                    *llembas-commands*
 
 :LLeMbasGenerate [instruction]                             *:LLeMbasGenerate*
     Generate code at the cursor line and show it as inline proposed hunks.
+
+:[range]LLeMbasPrompt [ask|rewrite|add]                       *:LLeMbasPrompt*
+    To the prompt, with the lines of [range] — without one, the cursor's
+    line — as the attachment: its name stands above the prompt
+    (`main.rs:12-18`). The argument sets what <CR> will do.    *llembas-intent*
+        ask      the question goes to the chat, the lines with it as context
+        rewrite  the lines are rewritten; the result is shown in the file as
+                 changes to accept or reject (as |:LLeMbasEdit|)
+        add      new code is written at the point, shown the same way
+                 (as |:LLeMbasGenerate|)
+    After a rewrite or an add the prompt says `ask ›` again.
+
+:LLeMbasEffort [level]                                        *:LLeMbasEffort*
+    The effort of the conversation: off, minimal, low, medium, high, xhigh,
+    max or default. Without a level, pick one. A level the model does not
+    offer is said, with the level it runs on.
+
+:LLeMbasAI [on|off]                                              *:LLeMbasAI*
+    Everything of LLeMbas on or off. Off is a plain editor: the agent is
+    stopped, no suggestion is asked for, nothing is sent, and it stays off in
+    this directory until it is switched on.
+
+:LLeMbasMenu                                                    *:LLeMbasMenu*
+    Every command and every setting — the model, the mode, the effort,
+    suggestions, the bars — in one list to pick from.
+
+:LLeMbasBars [on|off|top|bottom|tree|chat [on|off]]             *:LLeMbasBars*
+    The four bars (|llembas-bars|) on or off, or one of them.
+
+:LLeMbasTree                                                    *:LLeMbasTree*
+    The file tree, show and hide (|llembas-tree|).
 
 :LLeMbasCancelEdit                                       *:LLeMbasCancelEdit*
     Cancel an in-flight rewrite or generation in the current buffer.
@@ -140,6 +176,155 @@ COMMANDS                                                    *llembas-commands*
     one's — where to look when it stopped.
 
 ==============================================================================
+THE BARS                                                        *llembas-bars*
+
+`bars = true` in |llembas-setup| lays the editor out in four bars, each of
+which can be switched off (`bars = { top = false }`, |:LLeMbasBars|):
+
+    top      what LLeMbas is doing, the conversation's title, model · mode ·
+             effort, the context in percent, suggestions on or off, and the
+             git branch and the file's problems when there is room. It is the
+             'tabline'.
+    bottom   the keys for the bar that has the focus (|llembas-keys|), and
+             Neovim's own state: mode, modified, macro, search count, line
+             and column, pending operator. It is the 'statusline' (with
+             'laststatus' 3 and 'showcmdloc' statusline).
+    tree     the file tree on the left (|llembas-tree|).
+    chat     the right bar: the settings lines (model, mode, effort,
+             autocomplete — <CR> on a line opens its choices under it, <CR>
+             on a choice takes it, <Esc> closes), the transcript, and the
+             prompt with the attachment's name above it.
+
+Every row is made of cells of a known width; one cell takes what is left and
+is cut with an ellipsis. Nothing wraps. When the code would have fewer than
+`min_code` columns the chat folds away, then the tree; a bar opened by key at
+that width is shown all the same. Under 18 rows the settings lines are left
+out. Switched off, the top and bottom bars give 'tabline' and 'statusline'
+back as they were (`User LLeMbasBars` is fired, for a distribution that puts
+its own there).
+>lua
+    require("llembas").setup({ bars = {
+      top = true, bottom = true, tree = true, chat = true,
+      tree_width = 26,     -- 16 to 60
+      chat_width = 42,     -- 34 to 50
+      prompt_height = 3,
+      min_code = 60,
+    } })
+<
+The tree                                                        *llembas-tree*
+    The working directory as lines. <CR> or l opens a file, and opens or
+    closes a directory; <Right> opens, <Left> or h closes or goes to the
+    directory above. a makes a file (a directory when the name ends in /),
+    r renames or moves, d deletes after asking — into the trash where the
+    system has one (`gio trash`, `trash-put`, `trash`), and for good, said so
+    in the question, where it has none. / filters by name as you type, .
+    shows hidden files, R reads the directory again. The file you are in is
+    followed. The first column of a row is its git state: M changed, A added,
+    ? new, D deleted, ! conflict, • a directory with changes inside.
+
+==============================================================================
+KEYS                                                            *llembas-keys*
+
+`keys = true` (or `bars`) maps LLeMbas's keys from one table,
+`require("llembas.keys").table`. An action has two forms, and both are
+mapped:
+
+    the chord     the LLeMbas terminal's: <C-S-A> and so on. It reaches
+                  Neovim only from a terminal that reports such keys (the
+                  kitty keyboard protocol).
+    the other     a key after the prefix (<Leader>l), or a plain key in one of
+                  the bars. It always arrives.
+
+    <C-S-A>    <Leader>la  to the prompt; the selection or the cursor's line
+                           comes along (|:LLeMbasPrompt|)
+               <Leader>le  the same, to rewrite        <Leader>lg  to add
+    <C-Tab>    <Leader>lm  switch the mode
+    <C-S-M>    <Leader>lM  choose the model            <Leader>lE  the effort
+    <C-M-m>    <Leader>lC  choose the autocomplete model
+    <C-M-a>    <Leader>lt  suggestions as you type, on and off
+    <C-S-I>    <Leader>lI  LLeMbas on and off (|:LLeMbasAI|)
+    <C-S-G>    <Leader>l.  stop the running turn
+    <C-S-Y>    ga          accept the proposed change under the cursor
+    <C-S-J>    gr          reject it       <M-C-S-Y>  gA  accept all
+    <C-S-E>    <Leader>lb  the tree, show and hide
+    <C-S-D>    <Leader>ll  the chat, show and hide
+    <M-Left> <M-Right>     to the bar on the left, on the right
+    <C-S-P>    <Leader>lp  the menu (|:LLeMbasMenu|)
+    <Leader>ls sessions, ln new, lc commands, lx explain, lf fix, lS status,
+    li sign in, l? help.
+
+The bottom bar shows the form that works: the chords once one has arrived
+from this terminal (remembered) or when the terminal is one known to report
+them, the other form otherwise. `keys = { chords = true }` or `false` says it
+by hand; `keys = { prefix = "<Leader>a" }` moves the other form.
+To change a key, change its entry and set up again:
+>lua
+    local keys = require("llembas.keys")
+    keys.by_id.ask.chord = "<F2>"
+    require("llembas").setup({ keys = true })
+<
+<Tab> has three jobs that never meet: while typing code it accepts a shown
+suggestion and is Neovim's own otherwise (the mapping exists only while a
+suggestion is shown); in an empty prompt it switches ask, rewrite, add; and
+it is never a completion menu's.
+
+Inside the LLeMbas terminal (`$LLEMBAS_TERM` or `$LLEMBAS_TTY`) the plugin
+sets the terminal's user var `llembas_ide` to 1 when the keys are mapped and
+clears it on exit, so that the terminal hands its own chords through. Nothing
+is written in any other terminal.
+
+==============================================================================
+FOR A STATUSLINE, A BAR, A SCRIPT                                *llembas-api*
+
+require("llembas").settings()                               *llembas.settings()*
+    What holds now: `state` ("idle", "thinking", "tools", "writing",
+    "waiting", "starting", "signed_out", "no_cli", "off"), `title`,
+    `session` (boolean), `model`, `mode`, `effort`, `context` (percent of the
+    model's window, or nil), `autocomplete`, `ai`, `intent`, `attachment`,
+    `busy`, `changes` (proposed changes in this buffer).
+
+User LLeMbasChanged                                            *LLeMbasChanged*
+    Fired when any of that changes. `User LLeMbasBars`: the top or bottom bar
+    was switched; `User LLeMbasLayout`: the side bars were laid out.
+
+require("llembas").setting_lines()                     *llembas.setting_lines()*
+    The settings as lines: `{ id, label, value, off }` for model, mode,
+    effort, autocomplete.
+require("llembas").choices({id}, {cb})                        *llembas.choices()*
+    What a setting can be set to: `cb(list)` of `{ value, label, current }`,
+    or `cb(nil, why)`. The models and modes are asked of the CLI.
+require("llembas").set({id}, {value})                             *llembas.set()*
+    Set it.
+require("llembas").prompt({opts})                              *llembas.prompt()*
+    |:LLeMbasPrompt|: `intent`, `first`, `last`, `attach = false`.
+require("llembas").intent([{name}])                            *llembas.intent()*
+    Set, and return, what <CR> in the prompt will do.
+require("llembas").effort([{level}])   .ai([{on}])   .autocomplete([{on}])
+require("llembas").cycle_mode()        .menu()
+    As the commands of those names.
+require("llembas.layout").toggle({bar} [, {on}])   .focus("tree"|"code"|"chat")
+    .go(-1|1)   .where()   .options()   .top_text([{width}])
+    .bottom_text([{where} [, {width} [, {chords}]]])
+    The bars: show and hide, move the focus, where it is, and the two rows as
+    plain text of exactly the width asked for.
+require("llembas.keys").table   .by_id   .for_bar({where})   .rows()
+    .written({lhs})   .chords()
+    The key table, the keys a bar shows, the rows of a cheat sheet, a key as
+    the bar writes it, and whether the chords arrive.
+
+What is remembered                                          *llembas-remembered*
+    The mode, the effort, suggestions and LLeMbas on or off, which bars are
+    shown and how wide the side bars are: per working directory, with a
+    machine-wide level under it, in `stdpath("state")/llembas/settings.json`.
+    A change is the directory's own. *Make these settings the default* in
+    the menu copies what holds here to the machine-wide level; *Forget what
+    this directory chose* removes the directory's own. `remember = false`
+    keeps nothing. The models are not kept here: the session's model is the
+    LLeMbas CLI's to remember (the model last used in a directory), and the
+    autocomplete and main model are your account's
+    (|:LLeMbasAutocompleteModel|, |:LLeMbasMainModel|).
+
+==============================================================================
 WHEN SOMETHING IS WRONG                                     *llembas-trouble*
 
 The CLI is not found       the chat says so; install it or set `cmd`.
@@ -180,13 +365,23 @@ SETUP                                                          *llembas-setup*
         accept_word = "<M-Right>", -- accepts next word of suggestion
         trigger = "<M-\\>",    -- asks for a suggestion now
       },
+      keys = false,            -- true or { prefix, chords }: |llembas-keys|
+      bars = false,            -- true or a table: |llembas-bars|
+      remember = true,         -- |llembas-remembered|
     })
 <
 Statusline component: `require("llembas").statusline()`.
 Highlights: `LLeMbasBrand`, `LLeMbasUserHeader`, `LLeMbasAgentHeader`,
 `LLeMbasThought`, `LLeMbasToolPending`, `LLeMbasToolDone`, `LLeMbasToolFail`,
 `LLeMbasToolDenied`, `LLeMbasPlanHeader`, `LLeMbasDiffAdd`, `LLeMbasDiffDelete`,
-`LLeMbasDiffHint`, `LLeMbasGhost`, `LLeMbasSeparator` (all `default = true`).
+`LLeMbasDiffHint`, `LLeMbasGhost`, `LLeMbasSeparator`; the bars' `LLeMbasBar`,
+`LLeMbasBarKey`, `LLeMbasBarTitle`, `LLeMbasBarSeparator`, `LLeMbasBarFact`,
+`LLeMbasBarIdle`, `LLeMbasBarBusy`, `LLeMbasBarWaiting`, `LLeMbasBarOff`,
+`LLeMbasBarVim`; `LLeMbasPromptPrefix`, `LLeMbasChip`, `LLeMbasLineLabel`,
+`LLeMbasLineValue`, `LLeMbasLineOff`, `LLeMbasLineCurrent`; the tree's
+`LLeMbasTreeDirectory`, `LLeMbasTreeCurrent`, `LLeMbasTreeChanged`,
+`LLeMbasTreeAdded`, `LLeMbasTreeNew`, `LLeMbasTreeDeleted`,
+`LLeMbasTreeConflict` (all `default = true`).
 
 What the model writes is shown as text. It is never run, and the panel's
 buffers read no modeline.

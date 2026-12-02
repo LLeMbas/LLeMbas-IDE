@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+### Added (Neovim plugin and LLeMbas IDE)
+
+- **Four bars around the code.** LLeMbas IDE starts with them; in the plugin alone one option
+  turns them on (`bars = true`), and each can be switched off.
+  - **Top bar**: what LLeMbas is doing (idle, thinking, tools, writing, waiting for you, not signed
+    in, no CLI, AI off), the conversation's title, model · mode · effort, how full the context is,
+    suggestions on or off, and the git branch and the file's problems when there is room.
+  - **Bottom bar**: the keys you need most for the bar that has the focus — the code, the tree,
+    the prompt, the settings lines, the transcript, a proposed change — and Neovim's own state at
+    its right end (mode, modified, macro, search count, line and column, pending operator).
+  - **The tree** on the left, open by default: the file you are in is followed; `Enter` opens,
+    `a` new (a `/` at the end makes a directory), `r` rename or move, `d` delete after asking (to
+    the trash where there is one), `/` filter as you type, `.` hidden files; one git mark a row.
+  - **The right bar**: the settings as they are now (model, mode, effort, autocomplete — `Enter`
+    on a line opens its choices right under it), the chat, and the prompt.
+  Every row is laid out from known widths: fixed cells, one cell that takes the rest and is cut
+  with an ellipsis, nothing wrapped. On a narrow screen the right bar folds away, then the tree.
+- **The prompt says what Enter will do**: `ask ›`, `rewrite ›` or `add ›`. `Tab` in an empty
+  prompt switches. *ask* sends the question to the chat; *rewrite* has the lines that came along
+  rewritten and *add* has new code written at the point, both shown in the file as changes to
+  accept or reject. `:LLeMbasPrompt [ask|rewrite|add]`.
+- **To the prompt with what you are on**: the selection, or else the cursor's line, comes along,
+  and its name is shown above the prompt (`main.rs:12-18`).
+- **The LLeMbas terminal's chords**, beside keys that arrive in every terminal. One table
+  (`require("llembas.keys")`) maps each action in both forms — `Ctrl+Shift+A` / `<Leader>la` to
+  the prompt, `Ctrl+Tab` / `<Leader>lm` the mode, `Ctrl+Shift+M` the model, `Ctrl+Alt+M` the
+  autocomplete model, `Ctrl+Alt+A` suggestions, `Ctrl+Shift+I` LLeMbas on and off, `Ctrl+Shift+G`
+  stop, `Ctrl+Shift+Y` / `J` accept and reject (`Alt+Ctrl+Shift+Y` all), `Ctrl+Shift+E` the tree,
+  `Ctrl+Shift+D` the chat, `Alt+←` / `Alt+→` between the bars, `Ctrl+Shift+P` the menu — and the
+  bottom bar shows the form that reaches Neovim from your terminal. The IDE's cheat sheet and
+  README are made from the same table.
+- **Effort**, in the settings lines, in the menu and as `:LLeMbasEffort`; a level the model does
+  not offer is said, with the level it runs on.
+- **LLeMbas on and off** (`:LLeMbasAI`, `Ctrl+Shift+I`): off is a plain editor — the agent is
+  stopped, no suggestion is asked for, nothing is sent.
+- **The menu** (`:LLeMbasMenu`, `Ctrl+Shift+P`): every command and every setting in one list.
+- **Remembered per working directory**, with a machine-wide default under it: the mode, the
+  effort, suggestions and LLeMbas on or off, which bars are shown and how wide. The models stay
+  where they were kept: the session's with the LLeMbas CLI, the autocomplete and main model in
+  your account.
+- **Public API for anything that shows LLeMbas's state**: `settings()`, `setting_lines()`,
+  `choices()`, `set()`, `prompt()`, `intent()`, and the event `User LLeMbasChanged`
+  (`:help llembas-api`).
+- **Inside the LLeMbas terminal** the editor says that it is in front (the user var
+  `llembas_ide`), so the terminal hands its own chords through; nothing is written elsewhere.
+
+### Changed (LLeMbas IDE)
+
+- `<Space>la`, `<Space>le` and `<Space>lg` go to the prompt (ask, rewrite, add) with the
+  selection or the cursor's line, instead of asking on the command line. `<Space>lm` switches to
+  the next mode; the list of modes is in the settings lines and the menu.
+- `<Space>e` shows and hides the tree; the side-by-side explorer is `<Space>E`.
+- The statusline and the line of open buffers stand in only when the bottom or the top bar is
+  switched off. With the top bar shown the open buffers are reached with `<Space>,`, `<S-h>` and
+  `<S-l>`.
+- In the right bar `Enter` sends from insert mode (`Ctrl+J` is a new line) and `Esc` goes back
+  to the code. The chat panel on its own (`bars = false`) keeps its keys.
+- A session no longer saves the bars' windows; they are laid out anew around what it restores.
+
+### Changed (Neovim plugin)
+
+- A proposed change's hint, and the keys in a buffer with changes, are the key table's.
+- `<CR>`, `K` and `i` in the transcript and the prompt's keys are mapped from the key table.
+
 ## [1.0.0-beta.7] — 2026-12-02
 
 ### Changed (VS Code / VSCodium)

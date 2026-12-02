@@ -1740,10 +1740,19 @@ function M.help()
     "  :LLeMbasFiles[!]         Attach @file (! opens directly)",
     "  :LLeMbasCommands         Pick a /command or skill",
     "",
+    "  :[range]LLeMbasPrompt    To the prompt with the lines: ask, rewrite or add",
+    "",
     "Inline Diff Proposal Keys:",
     "  ga / gr                  Accept / reject hunk under cursor",
     "  gA / gR                  Accept / reject all hunks",
     "  ]h / [h                  Next / previous proposed hunk",
+    "",
+    "Settings and bars:",
+    "  :LLeMbasMenu             Every command and every setting",
+    "  :LLeMbasMode / Model / Effort",
+    "  :LLeMbasAI [on|off]      LLeMbas on or off (off: a plain editor)",
+    "  :LLeMbasBars / Tree      The four bars; the file tree",
+    "  Prompt: <Tab> in an empty prompt switches ask, rewrite, add",
     "",
     "Autocomplete:",
     "  <Tab> / <M-Right>        Accept suggestion / accept word",
@@ -1963,6 +1972,11 @@ function M.menu()
     store.make_default()
     kept = nil
     vim.notify("LLeMbas: these settings are now the default; a directory with its own keeps them")
+  end }
+  items[#items + 1] = { text = "Forget what this directory chose for itself (the default holds again at the next start)", run = function()
+    store.forget()
+    kept = nil
+    vim.notify("LLeMbas: this directory's own settings are forgotten")
   end }
   local done = {}
   for _, k in ipairs(keys.table) do

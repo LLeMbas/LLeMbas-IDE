@@ -24,8 +24,9 @@ set the command to the program's full path (`cmd` in Neovim's `setup`, *LLeMbas:
 
 <!-- ide:begin -->
 A complete Neovim IDE with LLeMbas built in, installed for one user by one script: a pinned
-Neovim, a ready configuration (explorer, fuzzy finder, Treesitter, language servers, completion,
-git, sessions, key hints), the LLeMbas theme and the plugin below. It keeps its own directories
+Neovim, a ready configuration (four bars around the code — state, keys, file tree, and LLeMbas's
+settings, chat and prompt — fuzzy finder, Treesitter, language servers, completion, git, sessions,
+key hints), the LLeMbas theme and the plugin below. It keeps its own directories
 and never touches a Neovim configuration of your own.
 
 ```sh
@@ -92,6 +93,31 @@ By hand: add the checkout's `nvim` folder to `runtimepath` and run `:helptags <c
 | `:LLeMbasRestart` | stop the agent; it starts again when it is needed |
 | `:LLeMbasLog` | what the agent wrote on stderr (why it stopped, when it did) |
 | `:LLeMbasStatus`, `:LLeMbasHelp` | floating status overview / commands & keys card |
+| `:[range]LLeMbasPrompt [ask\|rewrite\|add]` | to the prompt with the lines, or the cursor's line, as the attachment; the prompt says what Enter will do |
+| `:LLeMbasEffort [level]` | the effort of the conversation |
+| `:LLeMbasAI [on\|off]` | everything of LLeMbas on or off (off: a plain editor, nothing is sent) |
+| `:LLeMbasMenu` | every command and every setting, to pick from |
+| `:LLeMbasBars [on\|off\|top\|bottom\|tree\|chat [on\|off]]` | the four bars, or one of them |
+| `:LLeMbasTree` | the file tree, show and hide |
+
+**The four bars.** One option lays the editor out as LLeMbas IDE does — a top bar (what the agent
+is doing, the conversation, model · mode · effort, context, suggestions), a bottom bar (the keys
+for where the focus is, and Neovim's own state), a file tree on the left, and on the right the
+settings lines over the chat over the prompt:
+
+```lua
+require("llembas").setup({ bars = true })   -- or a table: { tree = false, chat_width = 46, top = false, … }
+```
+
+With the bars (or with `keys = true` alone) LLeMbas's keys are mapped from one table, each action
+in two forms: the LLeMbas terminal's chords (`Ctrl+Shift+A` to the prompt with the selection,
+`Ctrl+Tab` the mode, `Ctrl+Shift+M` the model, `Ctrl+Shift+Y`/`J` accept/reject, `Ctrl+Shift+E`/`D`
+the tree and the chat, `Ctrl+Shift+P` the menu, …), which need a terminal with the kitty keyboard
+protocol, and a key after `<Leader>l` that always arrives. In an empty prompt `<Tab>` switches
+what Enter does: ask, rewrite, add. The mode, the effort, on/off and the bars are remembered per
+working directory. Everything the bars show is public API — `settings()`, `setting_lines()`,
+`choices()`, `set()`, `prompt()`, the `User LLeMbasChanged` event — see `:help llembas-bars`,
+`:help llembas-keys` and `:help llembas-api`.
 
 In the prompt: `<CR>` (normal mode) or `<C-s>` sends (or steers mid-turn), `<C-c>` stops the turn, `<C-x><C-f>` inserts `@file`, `<C-x><C-o>` inserts `/command`, `q` closes, `g?` opens help.
 In the transcript: `<CR>` / `gf` opens `file:line`, `K` inspects tool output in a float, `y` yanks the fenced code block under the cursor, `i` jumps to the prompt, `q` closes.

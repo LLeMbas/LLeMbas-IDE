@@ -103,6 +103,15 @@ function M.make_default(cwd)
   return write(data)
 end
 
+--- Forget what the directory chose for itself: it takes the machine-wide values again.
+function M.forget(cwd)
+  if not M.enabled then return false end
+  local data = read()
+  if data.directories[M.dir(cwd)] == nil then return true end
+  data.directories[M.dir(cwd)] = nil
+  return write(data)
+end
+
 --- Whether the key chords were seen to arrive from the terminal named `id` (nil: never seen).
 function M.terminal(id)
   if not M.enabled or not id or id == "" then return nil end

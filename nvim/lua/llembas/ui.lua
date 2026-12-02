@@ -35,14 +35,6 @@ local HIGHLIGHTS = {
   LLeMbasStatusAttach = { link = "DiagnosticHint" },
   -- The bars.
   LLeMbasBar = { link = "StatusLine" },
-  LLeMbasBarKey = { link = "Special" },
-  LLeMbasBarTitle = { link = "Title" },
-  LLeMbasBarSeparator = { link = "WinSeparator" },
-  LLeMbasBarFact = { link = "Comment" },
-  LLeMbasBarIdle = { link = "DiagnosticOk" },
-  LLeMbasBarBusy = { link = "DiagnosticWarn" },
-  LLeMbasBarWaiting = { link = "DiagnosticInfo" },
-  LLeMbasBarOff = { link = "Comment" },
   LLeMbasBarVim = { link = "StatusLine" },
   -- The prompt and the settings lines.
   LLeMbasPromptPrefix = { link = "Special" },
@@ -61,12 +53,30 @@ local HIGHLIGHTS = {
   LLeMbasTreeConflict = { link = "DiagnosticError" },
 }
 
+-- The coloured cells of the bars: each takes its colour from a standard group and its ground
+-- from StatusLine, so that a row of cells has one ground whatever the colourscheme.
+local BAR_CELLS = {
+  LLeMbasBarKey = "Special", LLeMbasBarTitle = "Title", LLeMbasBarSeparator = "WinSeparator", LLeMbasBarFact = "Comment",
+  LLeMbasBarIdle = "DiagnosticOk", LLeMbasBarBusy = "DiagnosticWarn", LLeMbasBarWaiting = "DiagnosticInfo", LLeMbasBarOff = "Comment",
+}
+
+local function bar_cells()
+  local base = vim.api.nvim_get_hl(0, { name = "StatusLine", link = false })
+  local fg, bg = base.fg, base.bg
+  if base.reverse then fg, bg = bg, fg end
+  for name, from in pairs(BAR_CELLS) do
+    local own = vim.api.nvim_get_hl(0, { name = from, link = false })
+    vim.api.nvim_set_hl(0, name, { default = true, fg = own.fg or fg, bg = bg, bold = own.bold, italic = own.italic })
+  end
+end
+
 local hi_installed = false
 
 function M.setup_highlights()
   for name, spec in pairs(HIGHLIGHTS) do
     vim.api.nvim_set_hl(0, name, vim.tbl_extend("force", { default = true }, spec))
   end
+  bar_cells()
   if not hi_installed then
     hi_installed = true
     local group = vim.api.nvim_create_augroup("llembas-highlights", { clear = true })
@@ -76,6 +86,7 @@ function M.setup_highlights()
         for name, spec in pairs(HIGHLIGHTS) do
           vim.api.nvim_set_hl(0, name, vim.tbl_extend("force", { default = true }, spec))
         end
+        bar_cells()
       end,
     })
   end
