@@ -866,11 +866,20 @@
     return $('view-' + id);
   }
 
+  /** Whether the keyboard can go there: it is in the page, not switched off, and not inside something hidden. */
+  function usable(node) {
+    if (!node || node.disabled || !doc.body.contains(node)) return false;
+    for (var at = node; at && at !== doc.body; at = at.parentNode) if (at.hidden) return false;
+    return true;
+  }
+
   function focusIn(id, wanted) {
     var pane = paneOf(id);
     if (!pane) return;
     var target = null;
     if (wanted) target = $(wanted) || pane.querySelector('[data-focus="' + String(wanted).replace(/[^A-Za-z0-9_-]/g, '') + '"]');
+    // A control that is switched off cannot take the keyboard: the first one of its view that can does.
+    if (!usable(target)) target = null;
     if (!target && id === 'chat') target = prompt;
     if (!target) target = pane.querySelector('[data-focus="confirm"]') || pane.querySelector('.pane-body input:not([type="hidden"]):not(:disabled), .pane-body select:not(:disabled), .pane-body button:not(:disabled)') || pane;
     if (target && typeof target.focus === 'function') target.focus();
@@ -926,7 +935,7 @@
     if (shown !== 'chat' && (shown !== (before.split || before.view) || ev.reload)) need(shown);
     if (shown !== (before.split || before.view)) announce(shown === 'chat' ? 'The conversation' : (paneOf(shown).querySelector('.pane-title') || {}).textContent + (next.split ? ', beside the conversation' : ''));
     if (ev.type === 'close') {
-      var back = opener && doc.body.contains(opener) && !opener.disabled ? opener : prompt;
+      var back = usable(opener) ? opener : prompt;
       opener = null;
       back.focus();
     } else if (focus) focusIn(shown, focus === true ? '' : focus);
