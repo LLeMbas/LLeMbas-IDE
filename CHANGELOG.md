@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.0.0-beta.7] — 2026-12-02
+
 ### Changed (VS Code / VSCodium)
 
 - **Everything is in the one panel.** The LLeMbas side panel has a strip of tabs — Chat, Sessions,
