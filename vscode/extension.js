@@ -515,9 +515,12 @@ class ChatView {
       }
       case 'detach':
         return this.attach(null);
+      // Only a mode the session has, only a model the server listed (or the one in force), whatever the page sends.
       case 'setMode':
+        if (this.chat.modes.length && !this.chat.modes.some((x) => String(x.id) === m.id)) return undefined;
         return a.guard(this.chat.setMode(m.id));
       case 'setModel':
+        if (m.id !== this.chat.model && !this.chat.models.some((x) => x.id === m.id)) return undefined;
         return a.guard(this.chat.setModel(m.id));
       case 'answer':
         return this.chat.answer(m.card, m.option);
@@ -1137,6 +1140,8 @@ function activate(context) {
     if (what === 'models') return loadModels();
     if (what === 'sessions') return loadSessions();
     if (what === 'account') return account.refresh();
+    // Status says who is signed in too: looked up once, the first time it is asked for.
+    if (!account.checked) account.refresh().then(postStatus, postStatus);
     return postStatus();
   }
 
@@ -1620,7 +1625,11 @@ function activate(context) {
   command('llembas.toggleAutocomplete', toggleAutocomplete);
   command('llembas.openFile', openIndexedFile);
   command('llembas.addFile', addFileToChat);
-  command('llembas.chooseMode', () => view.show('chat', { focus: 'mode' }));
+  command('llembas.chooseMode', async () => {
+    // The modes are the session's: one is opened first, so the list in the chat's header has them.
+    await chat.ensureSession();
+    return view.show('chat', { focus: 'mode' });
+  });
   command('llembas.chooseModel', () => view.show('models', { beside: true, focus: 'm-session' }));
   command('llembas.modelSettings', () => view.show('models', { focus: 'm-main' }));
   command('llembas.chooseAutocompleteModel', () => view.show('models', { focus: 'm-autocomplete' }));

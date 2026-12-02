@@ -503,8 +503,14 @@ test('settings: a field shows the value in force and where it comes from; a chan
   assert.equal(p.$('set-chat-showThinking-level').querySelector('option[value="workspace"]').disabled, true);
   assert.equal(p.$('set-complete-debounce-level').value, 'user');
   // A write the extension refused is said.
-  p.tell({ type: 'refused', text: 'Pause before asking (milliseconds): from 0 to 5000' });
-  assert.equal(p.$('announce').textContent, 'Pause before asking (milliseconds): from 0 to 5000');
+  //   The field goes back to what is in force, even with the keyboard still on it.
+  p.$('set-chat-showThinking').focus();
+  p.$('set-chat-showThinking').checked = true;
+  p.fire(p.$('set-chat-showThinking'), 'change');
+  p.tell({ type: 'refused', text: 'Open a folder to keep a setting for it.' });
+  assert.equal(p.$('set-chat-showThinking').checked, false);
+  assert.equal(p.$('announce').textContent, 'Open a folder to keep a setting for it.');
+  p.take();
   // The way out, and the way across to the model.
   p.click('open-settings-ui');
   assert.deepEqual(p.take(), [{ type: 'openSettingsUi' }]);

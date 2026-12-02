@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Changed (VS Code / VSCodium)
+
+- **Everything is in the one panel.** The LLeMbas side panel has a strip of tabs — Chat, Sessions,
+  Models, Autocomplete, Settings, Account, Status — over one frame, and nothing asks anywhere else:
+  no Quick Pick, no input box, no notification that wants an answer, no trip to the editor's
+  Settings page. Every command is still in the palette and on its key; each now opens the panel
+  where it belongs or does its work in the file. The view that is open, and what you were typing,
+  are there again after the panel is closed or the window reloaded.
+- **Whole, or beside the conversation.** A tab opens its view in the whole frame. Anything reached
+  from the conversation — the model button, History, a note's button, *Resume a Previous Session*,
+  *Choose This Session's Model*, *Open File from Project Index* — opens beside it (below it in a
+  narrow panel, next to it from 640 px) and closes back with Esc, leaving the composer's text, the
+  scroll and the keyboard where they were.
+- **Every setting has a field in the panel**, made from one table that follows the manifest. They
+  stay the editor's own settings: each field shows where its value comes from, is written to the
+  level you choose (User or Workspace) and can be reset there, and follows a change made elsewhere
+  at once. The *Tune* drawer is gone: its settings are the Autocomplete view.
+- **Signing in and out is the Account view**: the address, the code to approve with a button for
+  the approval page (the browser is no longer opened by itself), the question whose sign-in is
+  replaced, and Cancel — all in the panel.
+- **Models are three lists in the Models view**: this conversation's, the chat and rewrite model,
+  and the autocomplete model, each saved in the account or for this window only.
+- **Rewrite and Generate ask for their instruction above the composer**, show the rewrite being
+  written with a way to stop it, and offer *Accept all* / *Reject all* there; the changes are still
+  answered one by one in the file. *Ask About the Selection* attaches the selection and puts the
+  keyboard in the composer.
+
+### Added (VS Code / VSCodium)
+
+- **Sessions view**: filter, resume, new, and delete (where the CLI can), asked again in the row.
+- **Status view**: the agent's state, the program and its version, what this and the server need,
+  what went wrong lately, what the agent last wrote, and *Restart the agent*. Commands *LLeMbas:
+  Status of the Agent* and *LLeMbas: Settings (in the Panel)*.
+- What the page sends is checked against a schema: a setting is written only when it is one of
+  LLeMbas's, with a value of its type and range; a server's address the program would read as an
+  option is refused.
+- Controls are 28 px high, fields keep their label, control, hint and level on shared rows, nothing
+  scrolls sideways in a 240 px side bar, and high-contrast themes and reduced motion are respected.
+
 ## [1.0.0-beta.6] — 2026-12-01
 
 Both editors were checked method by method against the LLeMbas CLI (2.0.0-beta.17) and now run

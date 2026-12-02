@@ -1368,14 +1368,15 @@
     if (resetBtn) resetBtn.disabled = !(level === 'workspace' ? cfg.workspace : cfg.user);
   }
 
-  function showConfig() {
+  /** `force`: also the field that has the keyboard — a change that was refused goes back to what is in force. */
+  function showConfig(force) {
     if (!data.config || !data.config.values) return;
     settingEls().forEach(function (elx) {
       var key = elx.getAttribute('data-setting');
       var cfg = data.config.values[key];
       if (!cfg) return;
       // What is being typed is not written over by its own echo.
-      if (doc.activeElement !== elx) {
+      if (force || doc.activeElement !== elx) {
         if (elx.type === 'checkbox') elx.checked = !!cfg.value;
         else elx.value = String(cfg.value === null || cfg.value === undefined ? '' : cfg.value);
       }
@@ -1658,7 +1659,7 @@
     } else if (m.type === 'refused' && typeof m.text === 'string') {
       // A write the extension did not take: said, and the field shows what is in force again.
       announce(m.text);
-      showConfig();
+      showConfig(true);
     } else if (m.type === 'show') {
       // A command of the editor's: the panel opens where the command belongs.
       var view = String(m.view || 'chat');

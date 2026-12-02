@@ -109,11 +109,15 @@ scripts/package-vscode.sh                                   # writes dist/llemba
 codium --install-extension dist/llembas-<version>.vsix      # or: code --install-extension …
 ```
 
-Includes a redesigned sidebar chat with interactive approval, question and plan cards, real GFM
-tables, code-block Copy/Insert toolbars, collapsible thinking and tool output, session resume and
-compaction, `@file` and `/command` popups, inline diff rewrites and generation, inline autocomplete
-with a **Tune** drawer (max-tokens slider, length presets, and custom instructions), and shown
-media. Commands, keys, and settings: [`vscode/README.md`](vscode/README.md).
+Everything is in **one side panel**: a strip of tabs over one frame — Chat, Sessions, Models,
+Autocomplete, Settings, Account, Status. The chat has interactive approval, question and plan
+cards, real GFM tables, code-block Copy/Insert toolbars, collapsible thinking and tool output,
+session resume and compaction, `@file` and `/command` popups and shown media; rewrites and
+generation are inline diffs; autocomplete is inline. Every `llembas.*` setting has a field in the
+panel (written to your User or Workspace settings, as you choose), signing in happens in the
+Account view, and nothing asks through a Quick Pick, an input box or a notification. A view reached
+from the conversation opens beside it and closes back to it. Commands, keys, and settings:
+[`vscode/README.md`](vscode/README.md).
 
 ## Tests
 

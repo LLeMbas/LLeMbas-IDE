@@ -107,7 +107,7 @@ test('the package script builds a .vsix that is what an editor expects', (t) => 
   assert.deepEqual({ ...packed, version: pkg.version }, pkg, 'otherwise the source manifest, unchanged');
   assert.ok(names.includes('extension/' + packed.main.replace(/^\.\//, '')));
   assert.ok(names.includes('extension/' + packed.contributes.viewsContainers.activitybar[0].icon));
-  for (const need of ['extension/README.md', 'extension/LICENSE.txt', 'extension/media/chat.js', 'extension/media/chat.css', 'extension/src/rpc.js']) assert.ok(names.includes(need), need);
+  for (const need of ['extension/README.md', 'extension/LICENSE.txt', 'extension/media/chat.js', 'extension/media/chat.css', 'extension/src/rpc.js', 'extension/src/settings.js', 'extension/src/messages.js', 'extension/src/account.js', 'extension/src/webview.js']) assert.ok(names.includes(need), need);
   assert.equal(get('extension/LICENSE.txt'), fs.readFileSync(path.join(REPO, 'LICENSE'), 'utf8'));
 
   // Every module the code asks for is in the package, or is Node's or the editor's own.

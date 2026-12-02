@@ -145,8 +145,12 @@ test('a message typed in the view is answered, and the reply reaches the page as
   assert.deepEqual(prompt.params._meta.lembas.editor, { path: path.join(dir, 'oven.py'), cursor: { line: 2 } });
   assert.equal(sent().find((m) => m.method === 'session/new').params.cwd, dir);
   // The page's own controls.
+  view.say({ type: 'setModel', id: 'made/up' }); // not a model the server listed: not passed on
+  view.say({ type: 'setMode', id: 'root' });
   view.say({ type: 'setModel', id: 'example/model-b' });
   await until(() => state().model === 'example/model-b');
+  assert.deepEqual(sent().filter((m) => m.method === '_lembas/configure').map((m) => m.params.model), ['example/model-b']);
+  assert.ok(!sent().some((m) => m.method === 'session/set_mode'));
   view.say({ type: 'setMode', id: 'edit' });
   await until(() => state().mode === 'edit');
   view.say({ type: 'new' });
