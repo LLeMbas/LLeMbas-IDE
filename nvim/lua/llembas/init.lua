@@ -5,6 +5,7 @@ local rpc = require("llembas.rpc")
 local chat = require("llembas.chat")
 local context = require("llembas.context")
 local ui = require("llembas.ui")
+local store = require("llembas.store")
 
 local M = {}
 
@@ -133,6 +134,9 @@ M.config = {
     accept_word = "<M-Right>",            -- accepts the next word of a shown suggestion
     trigger = "<M-\\>",                   -- asks for a suggestion now
   },
+  keys = false,                           -- true, or { prefix = "<Leader>l", chords = nil | true | false }: map the keys
+  bars = false,                           -- true, or a table (see |llembas-bars|): the four-bar layout
+  remember = true,                        -- keep the mode, effort, on/off and the bars per directory
 }
 
 local S = {
@@ -140,7 +144,37 @@ local S = {
   modes = {}, mode = nil, model = nil, title = nil, progress = nil, usage = nil, team = nil, commands = {},
   attached = nil, attached_label = nil, last_buf = nil, said = nil, shown = nil,
   cwd = nil, cli = nil, last_stderr = nil,
+  effort = nil, ctx = nil, activity = nil, intent = "ask", target = nil, ai = true, signed_out = false,
 }
+
+--- What is remembered for this directory (|llembas-remembered|), read once and after each change.
+local kept
+local function remembered()
+  if not kept then kept = store.get() end
+  return kept
+end
+local function remember(key, value)
+  store.set(key, value)
+  kept = nil
+end
+
+local changed_pending = false
+--- Something a bar shows has changed: `User LLeMbasChanged`, once per turn of the event loop.
+local function changed()
+  if changed_pending then return end
+  changed_pending = true
+  vim.schedule(function()
+    changed_pending = false
+    pcall(vim.api.nvim_exec_autocmds, "User", { pattern = "LLeMbasChanged", modeline = false })
+  end)
+end
+
+local function bars_on()
+  local ok, on = pcall(function() return require("llembas.layout")._state.on end)
+  return ok and on == true
+end
+
+local OFF = "LLeMbas is off: nothing is sent, nothing is asked. :LLeMbasAI on turns it on."
 
 --- Whether an error of the agent's says that the CLI is not signed in to a server.
 local function not_signed_in(err)
@@ -219,7 +253,13 @@ local function status()
   end
   chat.header(" " .. table.concat(top, " · "))
 
+  changed()
+  if chat.bars then
+    -- In the layout the bars say the rest: the line above the prompt is the attachment's chip.
+    return chat.status(S.attached_label and (" " .. S.attached_label .. " ") or "", "LLeMbasChip")
+  end
   local parts = {}
+  if S.intent ~= "ask" then parts[#parts + 1] = S.intent end
   if S.attached_label then parts[#parts + 1] = "with " .. S.attached_label end
   if S.mode then parts[#parts + 1] = "mode " .. S.mode end
   if S.model then parts[#parts + 1] = S.model end
@@ -259,9 +299,11 @@ end
 local function on_update(u)
   local kind = u.sessionUpdate
   if kind == "agent_message_chunk" then
+    if S.activity ~= "writing" then S.activity = "writing"; changed() end
     if S.said ~= "agent" then chat.section("LLeMbas", "LLeMbasAgentHeader"); S.said = "agent" end
     if u.content and u.content.type == "text" then chat.append(u.content.text) end
   elseif kind == "agent_thought_chunk" then
+    if S.activity ~= "thinking" then S.activity = "thinking"; changed() end
     if M.config.show_thoughts and u.content and u.content.type == "text" then
       if S.said ~= "thought" then chat.section("Thinking", "LLeMbasThoughtHeader"); S.said = "thought" end
       chat.append(u.content.text, "LLeMbasThought")
@@ -278,6 +320,8 @@ local function on_update(u)
     if text_out ~= "" then t.output = text_out:sub(1, 20000) end
     chat.line("tool:" .. id, render_tool_line(t), tool_hl(t), t.output)
     S.said = "tool"
+    local doing = (t.status == "completed" or t.status == "failed") and "thinking" or "tools"
+    if S.activity ~= doing then S.activity = doing; changed() end
     if t.status == "completed" then reload_files() end
   elseif kind == "plan" then
     local entries = u.entries or {}
@@ -330,6 +374,7 @@ local function on_permission(p, reply)
   local who = meta.subagent and meta.subagent.name and (" [" .. meta.subagent.name .. "]") or ""
   chat.line(line_id, "- ? " .. (call.title or meta.tool or "a tool") .. who .. " (waits for your answer)", "LLeMbasToolPending")
   pending_cards[call_id] = { line_id = line_id, title = call.title or meta.tool or "a tool" }
+  changed()
   local preview = require("llembas.diff").preview(call.content)
   local prompt = "LLeMbas asks" .. who .. ": " .. (call.title or meta.tool or "a tool")
   if meta.reason then prompt = prompt .. " (" .. meta.reason .. ")" end
@@ -350,6 +395,7 @@ local function on_permission(p, reply)
     -- Taken down meanwhile (answered elsewhere, or no longer waited for): there is nobody to tell.
     if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
+    changed()
     if not choice then
       chat.line(line_id, "- ✗ " .. (call.title or "a tool") .. " (not answered: denied)", "LLeMbasToolFail")
       return reply({ outcome = { outcome = "cancelled" } })
@@ -366,12 +412,14 @@ local function on_question(p, reply)
   local id = "q:" .. call_id
   chat.line(id, "- ? " .. (p.why or (qs[1] and qs[1].question) or "question") .. " (waits for your answer)", "LLeMbasToolPending")
   pending_cards[call_id] = { line_id = id, title = "question" }
+  changed()
   pcall(vim.cmd, "stopinsert")
   local answers = {}
   local summaries = {}
   local function done_all()
     if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
+    changed()
     local summary = table.concat(summaries, " · ")
     chat.line(id, "- ✓ answered question" .. (summary ~= "" and (": " .. summary) or ""), "LLeMbasToolDone")
     return reply({ outcome = "answered", answers = answers })
@@ -379,6 +427,7 @@ local function on_question(p, reply)
   local function dismiss_all()
     if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
+    changed()
     chat.line(id, "- ✗ question dismissed", "LLeMbasToolDenied")
     return reply({ outcome = "dismissed" })
   end
@@ -500,6 +549,7 @@ local function on_plan(p, reply)
   if type(p.text) == "string" and p.text ~= "" then chat.append(p.text .. "\n") end
   chat.line(id, "- ? " .. title .. " (waits for approval)", "LLeMbasToolPending")
   pending_cards[call_id] = { line_id = id, title = title }
+  changed()
   pcall(vim.cmd, "stopinsert")
   local actions = {
     { id = "dismiss", label = "Dismiss" },
@@ -513,6 +563,7 @@ local function on_plan(p, reply)
   }, function(choice)
     if not pending_cards[call_id] then return end
     pending_cards[call_id] = nil
+    changed()
     if not choice or choice.id == "dismiss" then
       chat.line(id, "- ✗ plan dismissed", "LLeMbasToolDenied")
       return reply({ outcome = "dismissed" })
@@ -588,6 +639,11 @@ end
 --- Have a running agent that has answered `initialize`, then call `cb(true)`; `cb(false)` when not.
 --- `quiet`: a failure is not written into the chat (completion asks often and must not nag).
 local function connect(cb, quiet)
+  if not S.ai then
+    S.start_error = OFF
+    if not quiet then vim.notify(OFF, vim.log.levels.INFO) end
+    return cb(false)
+  end
   if S.conn and S.ready then return cb(true) end
   if S.connecting then S.connecting[#S.connecting + 1] = cb; return end
   S.connecting = { cb }
@@ -617,13 +673,18 @@ local function connect(cb, quiet)
         end
       elseif method == "_lembas/event" and params.sessionId == S.session and params.event then
         local ev = params.event
-        if ev.type == "model" and type(ev.ref) == "string" then S.model = ev.ref; status()
+        if ev.type == "model" and type(ev.ref) == "string" then
+          S.model = ev.ref
+          if type(ev.effort) == "string" then S.effort = ev.effort end
+          status()
         elseif ev.type == "mode" and type(ev.mode) == "string" then S.mode = ev.mode; status()
         elseif ev.type == "title" and type(ev.title) == "string" then S.title = ev.title; status()
         elseif ev.type == "phase" then
           -- The main agent's phase; a subagent's (`agent`) is the tree's to show.
           if ev.agent == nil then
             S.progress = M._progress_text(ev.progress)
+            local ph = type(ev.progress) == "table" and ev.progress.phase or nil
+            if ph == "running_tool" then S.activity = "tools" elseif ph and S.activity ~= "writing" then S.activity = "thinking" end
             status()
           end
         elseif ev.type == "error" and type(ev.message) == "string" and ev.message:match("%S") then
@@ -633,6 +694,12 @@ local function connect(cb, quiet)
           S.busy, S.progress = false, nil
           status()
         elseif ev.type == "usage" and type(ev.usage) == "table" and not ev.child then
+          -- How much of the model's window the conversation fills, as the CLI's own bars say it.
+          local total, used = tonumber(ev.context), tonumber(ev.used)
+          if total and total > 0 and used and used >= 0 then
+            S.ctx = math.min(100, math.max(0, math.floor(used / total * 100 + 0.5)))
+            changed()
+          end
           local inp = tonumber(ev.usage.input) or 0
           local outp = tonumber(ev.usage.output) or 0
           if inp > 0 or outp > 0 then
@@ -730,11 +797,17 @@ local function ensure(cb, again)
     if not ok then return finish(false) end
     local conn = S.conn
     local meta = {}
-    if M.config.mode then meta.mode = M.config.mode end
+    -- The mode and the effort a session starts with: as set, else as chosen here last time. The
+    -- model is the CLI's to remember (the one last used in this directory).
+    local mode = M.config.mode or remembered().mode
+    if mode then meta.mode = mode end
     if M.config.model then meta.model = M.config.model end
+    local effort = S.effort or remembered().effort
+    if effort then meta.effort = effort end
     conn:request("session/new", { cwd = S.cwd or vim.fn.getcwd(), mcpServers = {}, _meta = meta }, function(e2, r)
       if S.conn ~= conn then return finish(false) end
       if e2 or type(r) ~= "table" or type(r.sessionId) ~= "string" then
+        if not_signed_in(e2) then S.signed_out = true end
         if not_signed_in(e2) and not again then
           -- This agent may have started before the person signed in: a new one is asked once
           -- before anything is said.
@@ -755,6 +828,8 @@ local function ensure(cb, again)
       local lm = (r._meta or {}).lembas or {}
       S.mode = (r.modes and r.modes.currentModeId) or lm.mode
       S.model = lm.model
+      S.effort = type(lm.effort) == "string" and lm.effort or S.effort
+      S.signed_out = false
       -- A session means the sign-in works: suggestions that were refused for want of one are asked again.
       require("llembas.complete").reset()
       status()
@@ -771,6 +846,7 @@ local function send(blocks, shown, meta)
   S.busy = true
   S.progress = nil
   S.failed = false
+  S.activity = "thinking"
   status()
   ensure(function(ok)
     if not ok then S.busy = false; status(); return end
@@ -811,9 +887,77 @@ local function editing_buf()
   if S.last_buf and vim.api.nvim_buf_is_valid(S.last_buf) then return S.last_buf end
 end
 
+--- Lines of a buffer as the chip and the transcript name them: `main.rs:12-18`, or `main.rs:12`
+--- for one line reached without a selection.
+local function label(buf, first, last, point)
+  local name = vim.api.nvim_buf_get_name(buf)
+  name = name ~= "" and vim.fn.fnamemodify(name, ":.") or "buffer"
+  if point and first == last then return ("%s:%d"):format(name, first) end
+  return ("%s:%d-%d"):format(name, first, last)
+end
+
+local function set_intent(intent)
+  if intent ~= "ask" and intent ~= "rewrite" and intent ~= "add" then return end
+  S.intent = intent
+  chat.set_intent(intent)
+end
+
+local function window_of(buf)
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_buf(w) == buf then return w end
+  end
+end
+
+--- What was typed with the prompt saying `rewrite ›` or `add ›`: the lines that came along are
+--- rewritten in place, or new code is written at the point — shown in the file as changes to
+--- accept or reject, never written by themselves. The focus goes to the code, where they appear.
+local function send_intent(text)
+  local intent, target = S.intent, S.target
+  if not target or not vim.api.nvim_buf_is_valid(target.buf) then
+    local b = S.last_buf and vim.api.nvim_buf_is_valid(S.last_buf) and S.last_buf or nil
+    local w = b and window_of(b)
+    if not w then
+      vim.notify("LLeMbas: there is no code to " .. intent .. " in — go to the file first", vim.log.levels.WARN)
+      return false
+    end
+    local row = vim.api.nvim_win_get_cursor(w)[1]
+    target = { buf = b, first = row, last = row, point = true }
+  end
+  local n = vim.api.nvim_buf_line_count(target.buf)
+  local first, last = math.min(target.first, n), math.min(target.last, n)
+  local what = label(target.buf, first, last, target.point)
+  S.attached, S.attached_label, S.target = nil, nil, nil
+  set_intent("ask")
+  local win = window_of(target.buf)
+  if not win then
+    local ok, w = pcall(function() return require("llembas.layout").code_win() end)
+    win = ok and w or nil
+    if not win then
+      vim.notify("LLeMbas: the file is no longer in a window", vim.log.levels.WARN)
+      return false
+    end
+    vim.api.nvim_win_set_buf(win, target.buf)
+  end
+  chat.section("You", "LLeMbasUserHeader")
+  chat.append(("[%s %s]\n%s\n"):format(intent, what, text))
+  S.said = "you"
+  pcall(vim.cmd, "stopinsert")
+  vim.api.nvim_set_current_win(win)
+  if intent == "rewrite" then
+    pcall(vim.api.nvim_win_set_cursor, win, { first, 0 })
+    M.edit(first, last, text)
+  else
+    pcall(vim.api.nvim_win_set_cursor, win, { last, 0 })
+    M.generate(text)
+  end
+  status()
+  return true
+end
+
 --- A prompt typed in the panel: with what was attached, or else the name of the open file. An agent
 --- that takes the editor's context as data (`editor`) gets it so; an older one is told in a sentence.
 local function send_typed(text)
+  if S.intent ~= "ask" and not text:match("^/") then return send_intent(text) end
   if S.busy then
     if S.conn and S.session and S.caps.steer then
       chat.section("You (while working)", "LLeMbasUserHeader")
@@ -826,13 +970,17 @@ local function send_typed(text)
     vim.notify("LLeMbas is still working on the last message (:LLeMbasStop stops it)", vim.log.levels.WARN)
     return false
   end
-  local attached, label = S.attached, S.attached_label
-  S.attached, S.attached_label = nil, nil
+  if not S.ai then
+    vim.notify(OFF, vim.log.levels.INFO)
+    return false
+  end
+  local attached, attached_label = S.attached, S.attached_label
+  S.attached, S.attached_label, S.target = nil, nil, nil
   S.busy = true
   connect(function()
     local blocks, shown, meta = {}, text, nil
     if attached then
-      shown = ("[%s]\n%s"):format(label, text)
+      shown = ("[%s]\n%s"):format(attached_label, text)
       if S.caps.editor and attached.editor then meta = { lembas = { editor = attached.editor } }
       else vim.list_extend(blocks, attached.blocks) end
     elseif M.config.send_open_file and not text:match("^/") then
@@ -851,20 +999,37 @@ local function send_typed(text)
   status()
 end
 
-local function label(buf, first, last)
-  local name = vim.api.nvim_buf_get_name(buf)
-  return ("%s:%d-%d"):format(name ~= "" and vim.fn.fnamemodify(name, ":.") or "buffer", first, last)
+local function wire()
+  chat.on_send = send_typed
+  chat.on_stop = M.stop
+  chat.on_help = M.help
+  chat.on_files = function() M.files("", false) end
+  chat.on_commands = M.commands
+  chat.on_intent = function() M.cycle_intent() end
+  chat.on_back = function() require("llembas.layout").focus("code") end
+  chat.intent = S.intent
+end
+
+--- For the layout: open the panel as its right bar.
+function M._open_bar(opts)
+  ui.setup_highlights()
+  wire()
+  chat.open(opts, false)
+  status()
 end
 
 function M.open(focus)
   ui.setup_highlights()
   local b = vim.api.nvim_get_current_buf()
   if vim.bo[b].buftype == "" then S.last_buf = b end
-  chat.on_send = send_typed
-  chat.on_stop = M.stop
-  chat.on_help = M.help
-  chat.on_files = function() M.files("", false) end
-  chat.on_commands = M.commands
+  wire()
+  if bars_on() then
+    -- The layout owns the right bar: it is shown (also at a width where it would fold away).
+    if not chat.is_open() then require("llembas.layout").toggle("chat", true) end
+    if chat.is_open() and focus ~= false then chat.focus_prompt() end
+    return status()
+  end
+  if not S.ai then return vim.notify(OFF, vim.log.levels.INFO) end
   chat.open({
     width = M.config.width,
     position = M.config.position,
@@ -875,7 +1040,55 @@ function M.open(focus)
 end
 
 function M.toggle()
+  if bars_on() then return require("llembas.layout").toggle("chat") end
   if chat.is_open() then chat.close() else M.open() end
+end
+
+--- To the prompt, with what you are on: the selection, or else the cursor's line, comes along as
+--- the attachment, and the prompt says what Enter will do. `opts`: `intent` ("ask", "rewrite",
+--- "add"; nil keeps it), `first` and `last` (lines, instead of the selection or the cursor),
+--- `attach = false` (nothing comes along).
+function M.prompt(opts)
+  opts = opts or {}
+  if not S.ai then return vim.notify(OFF, vim.log.levels.INFO) end
+  local buf = vim.api.nvim_get_current_buf()
+  if opts.attach ~= false and vim.bo[buf].buftype == "" then
+    local first, last, point = opts.first, opts.last or opts.first, false
+    if not first then
+      if vim.api.nvim_get_mode().mode:match("^[vV\22]") then
+        first, last = vim.fn.line("v"), vim.fn.line(".")
+        if first > last then first, last = last, first end
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+      else
+        first = vim.api.nvim_win_get_cursor(0)[1]
+        last, point = first, true
+      end
+    end
+    S.last_buf = buf
+    S.attached = { blocks = context.selection(buf, first, last), editor = context.editor(buf, first, last) }
+    S.attached_label = label(buf, first, last, point)
+    S.target = { buf = buf, first = first, last = last, point = point }
+  end
+  if opts.intent then set_intent(opts.intent) end
+  M.open(true)
+  status()
+end
+
+--- What Enter in the prompt will do: "ask" (the question goes to the chat, with what came
+--- along), "rewrite" (the lines that came along are rewritten, shown as changes) or "add" (new
+--- code at the point, shown as changes). With a name it is set; the current one is returned.
+function M.intent(name)
+  if name then
+    set_intent(name)
+    status()
+  end
+  return S.intent
+end
+
+--- The next of ask, rewrite, add.
+function M.cycle_intent()
+  local order = { ask = "rewrite", rewrite = "add", add = "ask" }
+  return M.intent(order[S.intent] or "ask")
 end
 
 --- Ask about lines `first..last` of the current buffer. With `question` it is sent at once; without,
@@ -885,6 +1098,7 @@ function M.ask(first, last, question)
   local what = label(buf, first, last)
   S.attached = { blocks = context.selection(buf, first, last), editor = context.editor(buf, first, last) }
   S.attached_label = what
+  S.target = { buf = buf, first = first, last = last }
   if question and question:match("%S") then
     M.open(false)
     send_typed(question)
@@ -994,7 +1208,8 @@ function M.new(force)
   if conn then S.last_stderr = conn:stderr() end
   S.conn, S.session, S.starting, S.connecting, S.ready, S.said = nil, nil, nil, nil, false, nil
   S.title, S.progress, S.usage, S.team, S.commands, S.caps, S.cli = nil, nil, nil, nil, {}, {}, nil
-  S.attached, S.attached_label, S.shown = nil, nil, nil
+  S.attached, S.attached_label, S.shown, S.target = nil, nil, nil, nil
+  S.ctx, S.activity = nil, nil
   tools = {}
   pending_cards = {}
   if conn then conn:stop() end
@@ -1020,6 +1235,7 @@ function M.mode(id)
       S.conn:request("session/set_mode", { sessionId = S.session, modeId = mode }, function(err)
         if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         S.mode = mode
+        remember("mode", mode)
         status()
       end, 15000)
     end
@@ -1280,6 +1496,7 @@ function M.model(name)
       S.conn:request("_lembas/configure", { sessionId = S.session, model = id }, function(err, r)
         if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
         S.model = (r and r.model) or id
+        if r and type(r.effort) == "string" then S.effort = r.effort end
         status()
       end, 30000)
     end)
@@ -1559,11 +1776,241 @@ function M.mode_ids()
   return vim.tbl_map(function(m) return m.id end, S.modes)
 end
 
+--- The mode after the current one, in the CLI's own order.
+function M.cycle_mode()
+  ensure(function(ok)
+    if not ok or #S.modes == 0 then return end
+    local at = 0
+    for i, m in ipairs(S.modes) do if m.id == S.mode then at = i end end
+    M.mode(S.modes[at % #S.modes + 1].id)
+  end)
+end
+
+--- The effort levels there are, in the CLI's order. A model offers some of them; one it does not
+--- offer is read by the CLI as the model's own start level, and the answer says which is used.
+M.EFFORTS = { "off", "minimal", "low", "medium", "high", "xhigh", "max", "default" }
+
+--- The effort of the conversation. Without a level it is picked from a list. It is remembered for
+--- this directory, and a session that starts later starts on it.
+function M.effort(level)
+  if not level or level == "" then
+    return vim.ui.select(M.EFFORTS, { prompt = "LLeMbas effort" .. (S.effort and (" (now: " .. S.effort .. ")") or "") },
+      function(choice) if choice then M.effort(choice) end end)
+  end
+  if not vim.tbl_contains(M.EFFORTS, level) then
+    return vim.notify("LLeMbas: an effort is one of " .. table.concat(M.EFFORTS, ", "), vim.log.levels.WARN)
+  end
+  remember("effort", level)
+  S.effort = level
+  status()
+  if not (S.conn and S.session) then return end
+  S.conn:request("_lembas/configure", { sessionId = S.session, effort = level }, function(err, r)
+    if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
+    local used = r and type(r.effort) == "string" and r.effort or level
+    S.effort = used
+    if r and type(r.model) == "string" then S.model = r.model end
+    if used ~= level then
+      vim.notify(("LLeMbas: this model does not offer the effort %s; it runs on %s"):format(level, used), vim.log.levels.INFO)
+    end
+    status()
+  end, 30000)
+end
+
+--- Suggestions as you type: on, off, or (nil) the other of the two. Remembered for this directory.
+function M.autocomplete(on)
+  on = require("llembas.complete").auto(on)
+  remember("autocomplete", on)
+  status()
+  vim.notify("LLeMbas: suggestions as you type are " .. (on and "on" or "off"))
+  return on
+end
+
+--- LLeMbas on or off (nil: the other of the two). Off is a plain editor: the agent is stopped,
+--- no suggestion is asked for, nothing is sent, and the chat is put away. Remembered for this
+--- directory.
+function M.ai(on)
+  if on == nil then on = not S.ai end
+  if on == S.ai then return on end
+  S.ai = on
+  remember("ai", on)
+  if not on then
+    pcall(function() require("llembas.complete").dismiss() end)
+    pcall(function() require("llembas.diff").cancel() end)
+    M.restart(true)
+    if not bars_on() then chat.close() end
+  end
+  status()
+  vim.notify(on and "LLeMbas is on." or OFF, vim.log.levels.INFO)
+  return on
+end
+
+local function state_word()
+  if not S.ai then return "off" end
+  if next(pending_cards) ~= nil then return "waiting" end
+  if S.busy then return S.activity or "thinking" end
+  if S.starting or S.connecting or (S.conn and not S.ready) then return "starting" end
+  if S.signed_out then return "signed_out" end
+  if not agent_command() then return "no_cli" end
+  return "idle"
+end
+
+--- What holds now, for anything that shows it (a statusline, a bar): `state` ("idle",
+--- "thinking", "tools", "writing", "waiting" for your answer, "starting", "signed_out", "no_cli",
+--- "off"), `title` and `session` (whether there is one), `model`, `mode`, `effort`, `context`
+--- (percent of the model's window, or nil), `autocomplete` and `ai` (booleans), `intent`,
+--- `attachment` (the chip's text or nil), `busy`, `changes` (proposed changes in this buffer).
+--- `User LLeMbasChanged` is fired whenever one of them changes.
+function M.settings()
+  local r = remembered()
+  return {
+    state = state_word(), title = S.title, session = S.session ~= nil,
+    model = S.model, mode = S.mode or M.config.mode or r.mode, effort = S.effort or r.effort,
+    context = S.ctx, autocomplete = M.config.complete.auto == true, ai = S.ai,
+    intent = S.intent, attachment = S.attached_label, busy = S.busy,
+    changes = require("llembas.diff").pending(),
+  }
+end
+
+--- The settings as lines to show: `{ id, label, value, off }` for model, mode, effort and
+--- autocomplete, in that order. `choices(id, cb)` gives what a line can be set to, `set(id,
+--- value)` sets it.
+function M.setting_lines()
+  local s = M.settings()
+  return {
+    { id = "model", label = "model", value = s.model and (s.model:match("[^/]+$") or s.model) or "—", off = not s.model },
+    { id = "mode", label = "mode", value = s.mode or "—", off = not s.mode },
+    { id = "effort", label = "effort", value = s.effort or "—", off = not s.effort },
+    { id = "autocomplete", label = "autocomplete", value = s.autocomplete and "on" or "off", off = not s.autocomplete },
+  }
+end
+
+--- What the setting `id` can be set to: `cb(list)` of `{ value, label, current }`, or
+--- `cb(nil, why)` when that cannot be said now. The models and the modes are the CLI's, asked
+--- for now; this starts the agent when it is not running.
+function M.choices(id, cb)
+  if id == "autocomplete" then
+    local on = M.config.complete.auto == true
+    return cb({ { value = "on", label = "on", current = on }, { value = "off", label = "off", current = not on } })
+  end
+  if not S.ai then return cb(nil, "LLeMbas is off") end
+  if id == "effort" then
+    local out, now = {}, S.effort or remembered().effort
+    for _, e in ipairs(M.EFFORTS) do out[#out + 1] = { value = e, label = e, current = e == now } end
+    return cb(out)
+  end
+  if id == "mode" then
+    return ensure(function(ok)
+      if not ok then return cb(nil, S.signed_out and "not signed in" or (S.start_error or "the agent did not start")) end
+      local out = {}
+      for _, m in ipairs(S.modes) do out[#out + 1] = { value = m.id, label = m.name or m.id, current = m.id == S.mode } end
+      cb(out)
+    end)
+  end
+  if id == "model" then
+    return connect(function(ok)
+      if not ok then return cb(nil, S.start_error or "the agent did not start") end
+      if not S.caps.editor then return cb(nil, "this LLeMbas CLI does not list models") end
+      S.conn:request("_lembas/models", vim.empty_dict(), function(err, r)
+        if err then return cb(nil, words(err)) end
+        local out = {}
+        for _, m in ipairs((r or {}).models or {}) do
+          if type(m) == "table" and type(m.id) == "string" and vim.tbl_contains(m["for"] or { "main" }, "main") then
+            out[#out + 1] = { value = m.id, label = (m.name and m.name ~= m.id) and m.name or (m.id:match("[^/]+$") or m.id), current = m.id == S.model }
+          end
+        end
+        cb(out)
+      end, 30000)
+    end, true)
+  end
+  cb(nil, "there is no such setting")
+end
+
+--- Set the setting `id` ("model", "mode", "effort", "autocomplete") to `value`.
+function M.set(id, value)
+  if id == "model" then return M.model(value) end
+  if id == "mode" then return M.mode(value) end
+  if id == "effort" then return M.effort(value) end
+  if id == "autocomplete" then return M.autocomplete(value == true or value == "on") end
+end
+
+--- The LLeMbas menu: every command and every setting, to pick from.
+function M.menu()
+  local keys = require("llembas.keys")
+  local s = M.settings()
+  local items = {
+    { text = "Model: " .. (s.model or "—"), run = function() M.model() end },
+    { text = "Mode: " .. (s.mode or "—"), run = function()
+      M.choices("mode", function(list, why)
+        if not list then return vim.notify("LLeMbas: " .. tostring(why), vim.log.levels.WARN) end
+        vim.ui.select(list, { prompt = "LLeMbas mode", format_item = function(c) return c.label .. (c.current and "  (now)" or "") end },
+          function(c) if c then M.mode(c.value) end end)
+      end)
+    end },
+    { text = "Effort: " .. (s.effort or "—"), run = function() M.effort() end },
+    { text = "Autocomplete: " .. (s.autocomplete and "on" or "off"), run = function() M.autocomplete() end },
+    { text = "Autocomplete model", run = function() M.autocomplete_model() end },
+    { text = "Chat and rewrite model, saved in your account", run = function() M.main_model() end },
+    { text = "LLeMbas: " .. (s.ai and "on" or "off"), run = function() M.ai() end },
+  }
+  if bars_on() then
+    local lay = require("llembas.layout")
+    local o = lay.options()
+    for _, b in ipairs({ { "top", "Top bar" }, { "bottom", "Bottom bar" }, { "tree", "Tree" }, { "chat", "Chat" } }) do
+      items[#items + 1] = { text = ("%s: %s"):format(b[2], o[b[1]] and "shown" or "hidden"), run = function() lay.toggle(b[1]) end }
+    end
+  end
+  items[#items + 1] = { text = "Make these settings the default for every directory", run = function()
+    store.make_default()
+    kept = nil
+    vim.notify("LLeMbas: these settings are now the default; a directory with its own keeps them")
+  end }
+  local done = {}
+  for _, k in ipairs(keys.table) do
+    if k.run and not k.scope and not done[k.desc] then
+      done[k.desc] = true
+      items[#items + 1] = { text = k.desc, keys = keys.shown(k), run = k.run }
+    end
+  end
+  for _, c in ipairs({ { "Compact the conversation", M.compact }, { "Show the model's thinking, on and off", M.toggle_thoughts },
+    { "Sign out", function() require("llembas.login").logout() end }, { "Stop the agent (it starts again when needed)", function() M.restart() end },
+    { "What the agent wrote on stderr", M.log } }) do
+    items[#items + 1] = { text = c[1], run = c[2] }
+  end
+  vim.ui.select(items, {
+    prompt = "LLeMbas",
+    format_item = function(i) return i.keys and i.keys ~= "" and ("%s  [%s]"):format(i.text, i.keys) or i.text end,
+  }, function(choice) if choice then choice.run() end end)
+end
+
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
   if type(M.config.cmd) == "string" then M.config.cmd = { M.config.cmd, "serve", "--stdio" } end
   ui.setup_highlights()
+  store.enabled = M.config.remember ~= false
+  kept = nil
+  -- What was switched off here before stays off; what the settings switch off is never switched on.
+  local r = remembered()
+  if r.ai == false then S.ai = false end
+  if r.autocomplete ~= nil and M.config.complete.auto then M.config.complete.auto = r.autocomplete end
   require("llembas.complete").setup()
+  local keys = M.config.keys
+  if keys or M.config.bars then
+    require("llembas.keys").setup(type(keys) == "table" and keys or {})
+    -- Inside the LLeMbas terminal, say that this editor is in front, so that it hands its own
+    -- chords through; and take that back on the way out.
+    local layout = require("llembas.layout")
+    layout.announce(true)
+    local group = vim.api.nvim_create_augroup("llembas-terminal", { clear = true })
+    vim.api.nvim_create_autocmd({ "VimLeave", "VimSuspend" }, { group = group, callback = function() layout.announce(false) end })
+    vim.api.nvim_create_autocmd("VimResume", { group = group, callback = function() layout.announce(true) end })
+  else
+    require("llembas.keys").clear()
+  end
+  if M.config.bars then
+    require("llembas.layout").setup(type(M.config.bars) == "table" and M.config.bars or {})
+  elseif bars_on() then
+    require("llembas.layout").setup(false)
+  end
 end
 
 --- For the plugin's other parts: the connection once the agent has started (`cb(conn | nil)`).
@@ -1577,6 +2024,7 @@ function M._note(text, level)
 end
 
 M.version = read_repo_version()
+M._status = status
 M._state = S -- for the tests
 M._words = WORDS
 M._say = words

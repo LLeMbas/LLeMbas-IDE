@@ -5,7 +5,11 @@ local ui = require("llembas.ui")
 local M = {
   tbuf = nil, ibuf = nil, marks = {}, details = {},
   on_send = nil, on_stop = nil, on_help = nil, on_files = nil, on_commands = nil,
+  on_intent = nil, on_back = nil,
+  bars = false,     -- opened as the right bar of the layout: settings lines above, Enter sends, Esc goes back
+  intent = "ask",   -- what Enter will do, shown before the prompt's first line
 }
+M.PREFIX_WIDTH = 10 -- "rewrite › ", the longest; every prefix is padded to it
 local ns = vim.api.nvim_create_namespace("llembas")
 local ns_hl = vim.api.nvim_create_namespace("llembas-hl")
 local ns_welcome = vim.api.nvim_create_namespace("llembas-welcome")
@@ -30,7 +34,7 @@ local function sync_welcome()
   vim.api.nvim_buf_clear_namespace(M.tbuf, ns_welcome, 0, -1)
   if is_empty_buf(M.tbuf) then
     vim.api.nvim_buf_set_extmark(M.tbuf, ns_welcome, 0, 0, {
-      virt_lines = ui.welcome_virt_lines(),
+      virt_lines = ui.welcome_virt_lines(M.bars),
       virt_lines_above = false,
     })
   end
@@ -127,15 +131,15 @@ local function buffers()
     M.details = {}
     vim.keymap.set("n", "q", function() M.close() end, { buffer = M.tbuf, desc = "LLeMbas: close the panel" })
     vim.keymap.set("n", "<C-c>", function() if M.on_stop then M.on_stop() end end, { buffer = M.tbuf, desc = "LLeMbas: stop the turn" })
-    vim.keymap.set("n", "<CR>", open_at_cursor, { buffer = M.tbuf, desc = "LLeMbas: open file:line under cursor" })
     vim.keymap.set("n", "gf", open_at_cursor, { buffer = M.tbuf, desc = "LLeMbas: open file:line under cursor" })
-    vim.keymap.set("n", "K", inspect_line, { buffer = M.tbuf, desc = "LLeMbas: inspect tool output" })
     vim.keymap.set("n", "y", yank_code_block, { buffer = M.tbuf, desc = "LLeMbas: yank code block under cursor" })
     vim.keymap.set("n", "g?", function() if M.on_help then M.on_help() end end, { buffer = M.tbuf, desc = "LLeMbas: help" })
-    vim.keymap.set("n", "i", function()
-      local iw = win_of(M.ibuf)
-      if iw then vim.api.nvim_set_current_win(iw); pcall(vim.cmd, "startinsert") end
-    end, { buffer = M.tbuf, desc = "LLeMbas: jump to prompt" })
+    require("llembas.keys").bind("chat", M.tbuf, {
+      chat_open = open_at_cursor,
+      chat_output = inspect_line,
+      chat_prompt = function() M.focus_prompt() end,
+    })
+    vim.b[M.tbuf].completion = false -- no completion menu in a buffer nobody types in
     sync_welcome()
   end
   if not valid(M.ibuf) then
@@ -145,7 +149,33 @@ local function buffers()
       if not text:match("%S") then return end
       if M.on_send and M.on_send(text) ~= false then vim.api.nvim_buf_set_lines(M.ibuf, 0, -1, false, {}) end
     end
-    vim.keymap.set("n", "<CR>", send, { buffer = M.ibuf, desc = "LLeMbas: send" })
+    local function key(k) vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(k, true, false, true), "n", false) end
+    local function empty()
+      return not table.concat(vim.api.nvim_buf_get_lines(M.ibuf, 0, -1, false), ""):match("%S")
+    end
+    -- The prompt's keys are the key table's (scope "prompt"). <Tab> has one job here: in an empty
+    -- prompt it switches what Enter will do; with text in the prompt it is Neovim's own Tab.
+    -- In the layout's right bar Enter sends from insert mode too (<C-j> is the new line) and
+    -- Esc goes back to the code; in the panel on its own they stay Neovim's.
+    require("llembas.keys").bind("prompt", M.ibuf, {
+      send = function()
+        if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" and not M.bars then return key("<CR>") end
+        send()
+      end,
+      intent = function()
+        if empty() then
+          if M.on_intent then M.on_intent() end
+        elseif vim.api.nvim_get_mode().mode:sub(1, 1) == "i" then
+          key("<Tab>")
+        end
+      end,
+      newline = function() key("<CR>") end,
+      back = function()
+        if not M.bars then return key("<Esc>") end
+        if M.on_back then M.on_back() end
+      end,
+    }, { send = { "n", "i" }, intent = { "n", "i" }, newline = "i", back = { "n", "i" } })
+    vim.b[M.ibuf].completion = false -- the prompt is one line of words, not code: no menu over it
     vim.keymap.set({ "n", "i" }, "<C-s>", send, { buffer = M.ibuf, desc = "LLeMbas: send" })
     vim.keymap.set({ "n", "i" }, "<C-c>", function() if M.on_stop then M.on_stop() end end, { buffer = M.ibuf, desc = "LLeMbas: stop the turn" })
     vim.keymap.set("n", "q", function() M.close() end, { buffer = M.ibuf, desc = "LLeMbas: close the panel" })
@@ -161,9 +191,56 @@ end
 
 function M.is_open() return win_of(M.tbuf) ~= nil end
 
---- Open the panel (`opts` may be a width number or `{ width, position, prompt_height, border }`).
+--- What stands before the prompt's first line: what Enter will do. Every prefix has the same
+--- width, and the lines under the first are indented by it, so the text has one left edge.
+function M.prefix()
+  if vim.v.lnum == 1 and vim.v.virtnum == 0 then
+    local word = M.intent .. " ›"
+    return "%#LLeMbasPromptPrefix#" .. word .. (" "):rep(M.PREFIX_WIDTH - vim.fn.strdisplaywidth(word)) .. "%*"
+  end
+  return (" "):rep(M.PREFIX_WIDTH)
+end
+
+--- What Enter will do: "ask", "rewrite" or "add". The prefix shows it.
+function M.set_intent(intent)
+  M.intent = intent
+  local w = win_of(M.ibuf)
+  if w then
+    if not pcall(vim.api.nvim__redraw, { win = w, statuscolumn = true }) then pcall(vim.cmd, "redraw!") end
+  end
+end
+
+--- The focus into the prompt, typing.
+function M.focus_prompt()
+  local iw = win_of(M.ibuf)
+  if not iw then return false end
+  vim.api.nvim_set_current_win(iw)
+  pcall(vim.cmd, "startinsert!")
+  return true
+end
+
+--- No `~` under the text of a bar: the rows past the end are empty.
+local function quiet_end(win)
+  local fc = vim.wo[win].fillchars
+  if not fc:find("eob:", 1, true) then vim.wo[win].fillchars = (fc ~= "" and (fc .. ",") or "") .. "eob: " end
+end
+
+local function prompt_options(iw)
+  if M.bars then quiet_end(iw) end
+  -- The prefix is the window's status column: the number column's place, with our text in it.
+  vim.wo[iw].number = true
+  vim.wo[iw].numberwidth = 1
+  vim.wo[iw].statuscolumn = "%{%v:lua.require'llembas.chat'.prefix()%}"
+  vim.wo[iw].foldcolumn = "0"
+end
+
+--- Open the panel (`opts` may be a width number or `{ width, position, prompt_height, border }`;
+--- `bars = true` opens it as the layout's right bar: `lines = true` puts the settings lines above
+--- the transcript).
 function M.open(opts, focus)
+  M.bars = type(opts) == "table" and opts.bars == true
   buffers()
+  sync_welcome()
   local width = type(opts) == "number" and opts or (opts and opts.width) or 64
   local position = type(opts) == "table" and opts.position or "right"
   local prompt_h = type(opts) == "table" and opts.prompt_height or 5
@@ -206,27 +283,45 @@ function M.open(opts, focus)
       else vim.cmd("botright vertical " .. width .. "split") end
       tw = vim.api.nvim_get_current_win()
       vim.api.nvim_win_set_buf(tw, M.tbuf)
-      for k, v in pairs({ wrap = true, linebreak = true, number = false, relativenumber = false, signcolumn = "no", winfixwidth = position ~= "bottom" }) do
+      for k, v in pairs({ wrap = true, linebreak = true, number = false, relativenumber = false, signcolumn = "no", winfixwidth = position ~= "bottom",
+        statuscolumn = "", foldcolumn = "0", list = false, cursorline = false }) do
         vim.wo[tw][k] = v
       end
+      if M.bars and type(opts) == "table" and opts.lines then
+        local lines = require("llembas.lines")
+        vim.cmd("aboveleft " .. lines.height() .. "split")
+        local sw = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_buf(sw, lines.buffer())
+        for k, v in pairs({ wrap = false, number = false, relativenumber = false, signcolumn = "no", winfixheight = true, winfixwidth = true,
+          statuscolumn = "", foldcolumn = "0", list = false, cursorline = true, winbar = "" }) do
+          vim.wo[sw][k] = v
+        end
+        lines.render()
+        quiet_end(sw)
+        vim.api.nvim_set_current_win(tw)
+      end
+      if M.bars then quiet_end(tw) end
     end
     if not iw then
       vim.api.nvim_set_current_win(tw)
-      vim.cmd("belowright " .. prompt_h .. "split")
+      -- In the layout the height is the prompt's own rows: the chip's row is one more.
+      vim.cmd("belowright " .. (M.bars and prompt_h + 1 or prompt_h) .. "split")
       iw = vim.api.nvim_get_current_win()
       vim.api.nvim_win_set_buf(iw, M.ibuf)
-      for k, v in pairs({ wrap = true, linebreak = true, number = false, relativenumber = false, signcolumn = "no", winfixheight = true }) do
+      for k, v in pairs({ wrap = true, linebreak = true, number = false, relativenumber = false, signcolumn = "no", winfixheight = true,
+        winfixwidth = position ~= "bottom", list = false, cursorline = false }) do
         vim.wo[iw][k] = v
       end
     end
   end
+  if iw and vim.api.nvim_win_is_valid(iw) then prompt_options(iw) end
 
   if focus == false and vim.api.nvim_win_is_valid(back) then vim.api.nvim_set_current_win(back)
   elseif iw and vim.api.nvim_win_is_valid(iw) then vim.api.nvim_set_current_win(iw) end
 end
 
 function M.close()
-  for _, b in ipairs({ M.ibuf, M.tbuf }) do
+  for _, b in ipairs({ M.ibuf, M.tbuf, require("llembas.lines").buf() }) do
     local w = win_of(b)
     if w and #vim.api.nvim_tabpage_list_wins(0) > 1 then pcall(vim.api.nvim_win_close, w, true) end
   end
@@ -235,13 +330,17 @@ end
 --- The header line above the transcript: brand, session title, mode, model, usage.
 function M.header(text)
   local w = win_of(M.tbuf)
-  if w then vim.wo[w].winbar = (text or ""):gsub("%%", "%%%%") end
+  -- In the layout the top bar says all of this: the transcript has no line of its own.
+  if w then vim.wo[w].winbar = M.bars and "" or (text or ""):gsub("%%", "%%%%") end
 end
 
 --- The line above the prompt: what the next message carries, the mode, the model.
-function M.status(text)
+function M.status(text, hl)
   local w = win_of(M.ibuf)
-  if w then vim.wo[w].winbar = (text or ""):gsub("%%", "%%%%") end
+  if not w then return end
+  -- Never empty: the row is there with or without an attachment, so the prompt does not move.
+  local shown = ((text and text ~= "") and text or " "):gsub("%%", "%%%%")
+  vim.wo[w].winbar = (hl and text and text ~= "") and ("%#" .. hl .. "#" .. shown .. "%*") or shown
 end
 
 local function edit(fn)

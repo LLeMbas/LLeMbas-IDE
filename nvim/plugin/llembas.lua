@@ -27,10 +27,29 @@ cmd("LLeMbasAccept", function(o) require("llembas.diff").accept(o.bang) end, { b
 cmd("LLeMbasReject", function(o) require("llembas.diff").reject(o.bang) end, { bang = true, desc = "LLeMbas: reject the change under the cursor (! all)" })
 cmd("LLeMbasNextHunk", function() require("llembas.diff").next_hunk() end, { desc = "LLeMbas: jump to next proposed change" })
 cmd("LLeMbasPrevHunk", function() require("llembas.diff").prev_hunk() end, { desc = "LLeMbas: jump to previous proposed change" })
-cmd("LLeMbasAutocomplete", function(o)
-  local on = require("llembas.complete").auto(o.args == "on" and true or o.args == "off" and false or nil)
-  vim.notify("LLeMbas: suggestions as you type are " .. (on and "on" or "off"))
-end, { nargs = "?", complete = function() return { "on", "off" } end, desc = "LLeMbas: suggestions as you type on or off" })
+local function on_off(arg) if arg == "on" then return true elseif arg == "off" then return false end end
+local function on_off_words() return { "on", "off" } end
+cmd("LLeMbasAutocomplete", function(o) L().autocomplete(on_off(o.args)) end,
+  { nargs = "?", complete = on_off_words, desc = "LLeMbas: suggestions as you type on or off" })
+cmd("LLeMbasAI", function(o) L().ai(on_off(o.args)) end,
+  { nargs = "?", complete = on_off_words, desc = "LLeMbas: everything of LLeMbas on or off (off: a plain editor)" })
+cmd("LLeMbasEffort", function(o) L().effort(o.args) end,
+  { nargs = "?", complete = function() return L().EFFORTS end, desc = "LLeMbas: the effort of the conversation" })
+cmd("LLeMbasPrompt", function(o)
+  local intent = o.args ~= "" and o.args or nil
+  if o.range > 0 then L().prompt({ intent = intent, first = o.line1, last = o.line2 }) else L().prompt({ intent = intent }) end
+end, { range = true, nargs = "?", complete = function() return { "ask", "rewrite", "add" } end,
+  desc = "LLeMbas: to the prompt with the lines or the cursor's line (ask, rewrite or add)" })
+cmd("LLeMbasMenu", function() L().menu() end, { desc = "LLeMbas: every command and every setting" })
+cmd("LLeMbasTree", function() require("llembas.layout").toggle("tree") end, { desc = "LLeMbas: the file tree, show and hide" })
+cmd("LLeMbasBars", function(o)
+  local layout = require("llembas.layout")
+  local a = o.fargs
+  if #a == 0 then return L().setup({ bars = not layout.options().on and true or false }) end
+  if a[1] == "on" or a[1] == "off" then return L().setup({ bars = a[1] == "on" }) end
+  layout.toggle(a[1], on_off(a[2]))
+end, { nargs = "*", complete = function() return { "on", "off", "top", "bottom", "tree", "chat" } end,
+  desc = "LLeMbas: the four bars on or off, or one of them (top, bottom, tree, chat) [on|off]" })
 cmd("LLeMbasAutocompleteTokens", function(o) L().autocomplete_tokens(o.args) end,
   { nargs = "?", complete = function() return { "auto", "words", "line", "block", "file", "24", "64", "256", "1024", "2048" } end,
     desc = "LLeMbas: set autocomplete max tokens or prediction length preset" })

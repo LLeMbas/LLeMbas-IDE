@@ -33,6 +33,32 @@ local HIGHLIGHTS = {
   LLeMbasStatusModel = { link = "Comment" },
   LLeMbasStatusBusy = { link = "DiagnosticWarn" },
   LLeMbasStatusAttach = { link = "DiagnosticHint" },
+  -- The bars.
+  LLeMbasBar = { link = "StatusLine" },
+  LLeMbasBarKey = { link = "Special" },
+  LLeMbasBarTitle = { link = "Title" },
+  LLeMbasBarSeparator = { link = "WinSeparator" },
+  LLeMbasBarFact = { link = "Comment" },
+  LLeMbasBarIdle = { link = "DiagnosticOk" },
+  LLeMbasBarBusy = { link = "DiagnosticWarn" },
+  LLeMbasBarWaiting = { link = "DiagnosticInfo" },
+  LLeMbasBarOff = { link = "Comment" },
+  LLeMbasBarVim = { link = "StatusLine" },
+  -- The prompt and the settings lines.
+  LLeMbasPromptPrefix = { link = "Special" },
+  LLeMbasChip = { link = "DiagnosticHint" },
+  LLeMbasLineLabel = { link = "Comment" },
+  LLeMbasLineValue = { link = "Normal" },
+  LLeMbasLineOff = { link = "Comment" },
+  LLeMbasLineCurrent = { link = "Title" },
+  -- The tree.
+  LLeMbasTreeDirectory = { link = "Directory" },
+  LLeMbasTreeCurrent = { link = "Visual" },
+  LLeMbasTreeChanged = { link = "DiagnosticWarn" },
+  LLeMbasTreeAdded = { link = "DiagnosticOk" },
+  LLeMbasTreeNew = { link = "DiagnosticHint" },
+  LLeMbasTreeDeleted = { link = "DiagnosticError" },
+  LLeMbasTreeConflict = { link = "DiagnosticError" },
 }
 
 local hi_installed = false
@@ -78,7 +104,18 @@ function M.progress_bar(done, total, width)
 end
 
 --- Welcome virtual lines shown in an empty transcript (never written to the buffer text).
-function M.welcome_virt_lines()
+function M.welcome_virt_lines(narrow)
+  if narrow then
+    -- For a bar of 34 columns: no line is wider than 32.
+    return {
+      { { "", "Normal" } },
+      { { " ◈ ", "LLeMbasBrand" }, { "LLeMbas", "LLeMbasUserHeader" } },
+      { { " Waybread for the code ahead.", "LLeMbasNote" } },
+      { { "", "Normal" } },
+      { { " Type below; Enter sends.", "LLeMbasNote" } },
+      { { " Tab: ask, rewrite or add.", "LLeMbasNote" } },
+    }
+  end
   return {
     { { "", "Normal" } },
     { { "  ◈ ", "LLeMbasBrand" }, { "LLeMbas", "LLeMbasUserHeader" }, { "  ·  Waybread for the code ahead.", "LLeMbasNote" } },

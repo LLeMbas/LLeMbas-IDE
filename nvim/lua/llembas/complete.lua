@@ -125,6 +125,7 @@ local function show(buf, row, col, text)
     st.shown.maps[#st.shown.maps + 1] = { key = key, before = before }
     vim.keymap.set("i", key, fn, { buffer = buf, nowait = true, desc = desc })
   end
+  pcall(vim.api.nvim_exec_autocmds, "User", { pattern = "LLeMbasChanged", modeline = false })
   bind(c.accept, function() M.accept() end, "LLeMbas: accept the suggestion")
   if c.accept_word and c.accept_word ~= "" and c.accept_word ~= c.accept then
     bind(c.accept_word, function() M.accept_word() end, "LLeMbas: accept next word of suggestion")
@@ -179,6 +180,10 @@ end
 function M.request(manual)
   local buf = vim.api.nvim_get_current_buf()
   if not usable(buf) then return end
+  if L()._state.ai == false then
+    if manual then say("no suggestion: LLeMbas is off", true) end
+    return
+  end
   local win = vim.api.nvim_get_current_win()
   local pos = vim.api.nvim_win_get_cursor(win)
   local row, col = pos[1] - 1, pos[2]
@@ -331,7 +336,7 @@ function M.why() return st.why end
 local function typed()
   M.clear()
   local c = L().config.complete
-  if not c.auto or st.off or (st.wait_until and vim.uv.now() < st.wait_until) then return cancel() end
+  if not c.auto or st.off or L()._state.ai == false or (st.wait_until and vim.uv.now() < st.wait_until) then return cancel() end
   if not usable(vim.api.nvim_get_current_buf()) then return end
   cancel()
   st.timer = st.timer or vim.uv.new_timer()
