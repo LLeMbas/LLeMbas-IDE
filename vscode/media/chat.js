@@ -1,6 +1,7 @@
-// The chat view's one script. It draws what the extension sends: items of a transcript, and
-// the Markdown of a model's text as a tree of plain objects (src/markdown.js). Everything is
-// built with createElement and textContent; no markup is ever parsed from a string here.
+// The panel's one script. It draws what the extension sends: the items of a transcript, the
+// Markdown of a model's text as a tree of plain objects (src/markdown.js), and the other views
+// of the panel (sessions, models, settings, account, status). Everything is built with
+// createElement and textContent; no markup is ever parsed from a string here.
 (function () {
   'use strict';
 
@@ -209,9 +210,18 @@
     } else if (item.kind === 'note') {
       if (item.level === 'error' || item.level === 'warn') root.className += ' ' + item.level;
       root.appendChild(el(doc, 'span', 'note-text', String(item.text)));
+      // What a note offers to do about itself is a place in the panel, opened beside the conversation.
       if (item.action === 'signIn') {
         root.appendChild(button(doc, 'Sign in', 'mini note-action', function () {
-          post({ type: 'signIn' });
+          post({ type: 'local', go: 'account', focus: 'account-address' });
+        }));
+      } else if (item.action === 'status') {
+        root.appendChild(button(doc, 'Status', 'mini note-action', function () {
+          post({ type: 'local', go: 'status' });
+        }));
+      } else if (item.action === 'models') {
+        root.appendChild(button(doc, 'Models', 'mini note-action', function () {
+          post({ type: 'local', go: 'models', focus: 'm-autocomplete' });
         }));
       }
     } else if (item.kind === 'tool') {
@@ -429,8 +439,352 @@
     return root;
   }
 
+  // ---- the views of the panel: what they are, and how one moves between them --------------
+
+  var VIEWS = ['chat', 'sessions', 'models', 'autocomplete', 'settings', 'account', 'status'];
+  // Panes that may stand beside the conversation; `files` is only ever there.
+  var BESIDE = ['sessions', 'models', 'autocomplete', 'settings', 'account', 'status', 'files'];
+
+  /**
+   * Where the panel is: `view` fills the frame; `split` is a pane beside the conversation, which
+   * is only possible while the conversation is the view. Anything else is read as the conversation.
+   */
+  function checkNav(nav) {
+    var n = nav && typeof nav === 'object' ? nav : {};
+    var view = VIEWS.indexOf(n.view) >= 0 ? n.view : 'chat';
+    var split = view === 'chat' && BESIDE.indexOf(n.split) >= 0 ? n.split : '';
+    return { view: view, split: split };
+  }
+
+  /** What was kept across a reload, read with suspicion. A file search is not something to come back to. */
+  function restoreNav(saved) {
+    var s = saved && typeof saved === 'object' ? saved : {};
+    var nav = checkNav({ view: s.view, split: s.split === 'files' ? '' : s.split });
+    return { view: nav.view, split: nav.split, draft: typeof s.draft === 'string' ? s.draft : '' };
+  }
+
+  /**
+   * The rule of the panel, in one place. A tab opens its view in the whole frame. Anything
+   * reached from the conversation (`beside`) opens next to it and closes back to it.
+   */
+  function navReduce(nav, ev) {
+    var now = checkNav(nav);
+    if (!ev || typeof ev !== 'object') return now;
+    if (ev.type === 'tab') return checkNav({ view: ev.view, split: '' });
+    if (ev.type === 'beside') return BESIDE.indexOf(ev.view) >= 0 ? { view: 'chat', split: ev.view } : { view: 'chat', split: '' };
+    if (ev.type === 'close') return { view: 'chat', split: '' };
+    return now;
+  }
+
+  /** The tab an arrow key moves to from `current`, or null for any other key. */
+  function tabKey(current, key) {
+    var i = Math.max(0, VIEWS.indexOf(current));
+    if (key === 'ArrowRight' || key === 'ArrowDown') return VIEWS[(i + 1) % VIEWS.length];
+    if (key === 'ArrowLeft' || key === 'ArrowUp') return VIEWS[(i - 1 + VIEWS.length) % VIEWS.length];
+    if (key === 'Home') return VIEWS[0];
+    if (key === 'End') return VIEWS[VIEWS.length - 1];
+    return null;
+  }
+
+  // ---- what the other views draw -------------------------------------------------------------
+
+  function clear(node) {
+    if (node.children && typeof node.removeChild !== 'function') node.children = [];
+    else while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function when(ms) {
+    var n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    var d = new Date(n);
+    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+
+  /** Where a setting's value comes from, in words. */
+  function originWords(level) {
+    if (!level || typeof level !== 'object') return '';
+    if (level.from === 'folder') return "In force: a folder's own setting (change it in that folder's settings).";
+    if (level.from === 'workspace') return 'In force: the Workspace value' + (level.user ? ' (a User value is set too).' : '.');
+    if (level.from === 'user') return 'In force: your User value.';
+    return 'In force: the default.';
+  }
+
+  /** The earlier sessions as rows. `ui.confirm` is the id of the one asked about deleting. */
+  function renderSessions(doc, parent, data, filter, ui, post, redraw) {
+    clear(parent);
+    var d = data && typeof data === 'object' ? data : {};
+    var q = String(filter || '').trim().toLowerCase();
+    var list = (Array.isArray(d.sessions) ? d.sessions : []).filter(function (s) {
+      if (!s || typeof s.id !== 'string') return false;
+      return !q || (String(s.title || '') + ' ' + String(s.model || '') + ' ' + s.id).toLowerCase().indexOf(q) >= 0;
+    });
+    list.forEach(function (s) {
+      var row = el(doc, 'div', 'row' + (s.id === d.current ? ' current' : ''));
+      row.setAttribute('role', 'listitem');
+      var title = String(s.title || s.id);
+      if (ui && ui.confirm === s.id) {
+        var ask = el(doc, 'div', 'row-title', 'Delete “' + title + '”? It cannot be brought back.');
+        ask.setAttribute('role', 'alert');
+        row.appendChild(ask);
+        var yesNo = el(doc, 'div', 'row-buttons');
+        var yes = button(doc, 'Delete', '', function () {
+          ui.confirm = '';
+          post({ type: 'deleteSession', id: s.id });
+        });
+        yes.setAttribute('data-focus', 'confirm');
+        yesNo.appendChild(yes);
+        yesNo.appendChild(button(doc, 'Keep', 'second', function () {
+          ui.confirm = '';
+          redraw();
+        }));
+        row.appendChild(yesNo);
+      } else {
+        var main = button(doc, '', 'row-main', function () {
+          post({ type: 'resume', id: s.id });
+        });
+        clear(main);
+        main.appendChild(el(doc, 'span', 'row-title', title));
+        var detail = [s.id === d.current ? 'open now' : '', String(s.model || ''), when(s.updated)].filter(Boolean).join(' · ');
+        main.appendChild(el(doc, 'span', 'row-detail', detail));
+        main.setAttribute('title', 'Resume: ' + title);
+        row.appendChild(main);
+        if (d.canDelete) {
+          var del = button(doc, 'Delete', 'second', function () {
+            ui.confirm = s.id;
+            redraw();
+          });
+          del.setAttribute('aria-label', 'Delete the session ' + title);
+          var wrap = el(doc, 'div', 'row-buttons');
+          wrap.appendChild(del);
+          row.appendChild(wrap);
+        }
+      }
+      parent.appendChild(row);
+    });
+    if (d.loading) return 'Reading the sessions…';
+    if (d.error) return String(d.error);
+    if (!list.length) return q ? 'No session matches “' + String(filter).trim() + '”.' : 'No earlier sessions in this folder.';
+    return list.length + (list.length === 1 ? ' session' : ' sessions') + (q ? ' match.' : ' in this folder.');
+  }
+
+  /** The options of one of the three model lists, and which is chosen. `kind`: session, main, autocomplete. */
+  function modelChoices(data, kind, state) {
+    var d = data && typeof data === 'object' ? data : {};
+    var models = (Array.isArray(d.models) ? d.models : []).filter(function (m) {
+      return m && typeof m.id === 'string' && (!Array.isArray(m.for) || m.for.indexOf(kind === 'autocomplete' ? 'autocomplete' : 'main') >= 0);
+    });
+    var options = models.map(function (m) {
+      return { value: m.id, label: String(m.name || m.id) + (m.name && m.name !== m.id ? ' (' + m.id + ')' : '') };
+    });
+    var has = function (id) {
+      return options.some(function (o) { return o.value === id; });
+    };
+    if (kind === 'session') {
+      var st = state || {};
+      var cur = st.session && st.model ? String(st.model) : '';
+      if (!st.session) options.unshift({ value: '', label: 'No session is open' });
+      else if (cur && !has(cur)) options.unshift({ value: cur, label: cur });
+      return { options: options, value: cur, disabled: !st.session || !!st.busy || !models.length, words: st.session ? '' : 'It is chosen once a session is open.' };
+    }
+    var setting = d[kind];
+    var win = d.window && typeof d.window[kind] === 'string' ? d.window[kind] : '';
+    if (!setting) {
+      return { options: [{ value: '', label: 'Not available' }], value: '', disabled: true, keep: 'account', words: d.loaded ? "This LLeMbas CLI or its server does not keep the editor's model settings yet. Update them." : '' };
+    }
+    var saved = typeof setting.model === 'string' ? setting.model : '';
+    var own = saved && setting.source !== 'instance';
+    options.unshift({ value: '', label: "The server's default" + (saved && !own ? ' (' + saved + ')' : '') });
+    var value = win || (own ? saved : '');
+    if (value && !has(value)) options.push({ value: value, label: value });
+    var words = win ? 'Now: ' + win + ', in this window only (saved nowhere).' : own ? 'Now: ' + saved + ', saved in your account.' : saved ? "Now: the server's default, " + saved + '.' : 'Now: none is chosen.';
+    return { options: options, value: value, disabled: false, keep: win ? 'window' : 'account', words: words };
+  }
+
+  /** The step a sign-in or sign-out is at, as a card with its answers. Returns the card, or null. */
+  function renderAccountFlow(doc, account, post) {
+    var f = account && account.flow;
+    if (!f || typeof f !== 'object') return null;
+    var card = el(doc, 'div', 'item card info-card');
+    var buttons = el(doc, 'div', 'buttons');
+    var say = function (title, text) {
+      card.appendChild(el(doc, 'div', 'title', title));
+      if (text) card.appendChild(el(doc, 'div', 'reason', text));
+    };
+    var add = function (label, type, cls) {
+      var b = button(doc, label, cls || '', function () {
+        post({ type: type });
+      });
+      buttons.appendChild(b);
+      return b;
+    };
+    var server = String(f.server || '');
+    if (f.stage === 'checking') say('Looking at the sign-in this computer has…');
+    else if (f.stage === 'confirm') {
+      card.className = 'item card';
+      card.setAttribute('role', 'alert');
+      say(
+        'Replace the sign-in there is?',
+        'This computer is signed in to ' + String(f.replaces) + '. The LLeMbas CLI keeps one sign-in: the terminal and the linked service use it too. Signing in to ' + server + ' replaces it.',
+      );
+      add('Sign in to ' + server, 'signInConfirm').setAttribute('data-focus', 'confirm');
+      add('Keep ' + String(f.replaces), 'signInCancel', 'second');
+    } else if (f.stage === 'starting') {
+      say('Asking ' + server + ' for a code…');
+      add('Cancel', 'signInCancel', 'second');
+    } else if (f.stage === 'code') {
+      say('Approve this code to sign in to ' + String(f.where || server));
+      var code = el(doc, 'div', 'code-big', String(f.code || ''));
+      code.setAttribute('aria-label', 'The code: ' + String(f.code || '').split('').join(' '));
+      card.appendChild(code);
+      card.appendChild(el(doc, 'div', 'reason', 'Enter it at ' + String(f.page || 'your server') + (f.minutes ? '. It is good for about ' + f.minutes + (f.minutes === 1 ? ' minute.' : ' minutes.') : '.')));
+      card.appendChild(el(doc, 'div', 'reason', 'Waiting for the approval…'));
+      if (f.canOpen) add('Open the approval page', 'openApproval').setAttribute('data-focus', 'confirm');
+      add('Cancel', 'signInCancel', 'second');
+    } else if (f.stage === 'done') {
+      card.className = 'item card plan-approval';
+      say('Signed in to ' + server + (typeof f.models === 'number' ? ' (' + f.models + ' models).' : '.'), 'The next message starts a session.');
+      add('OK', 'accountDismiss', 'second');
+    } else if (f.stage === 'cancelled') {
+      say('Signing in was cancelled.', 'The sign-in there was stays.');
+      add('OK', 'accountDismiss', 'second');
+    } else if (f.stage === 'error') {
+      card.className = 'item card';
+      card.setAttribute('role', 'alert');
+      say(String(f.message || 'It failed.'));
+      add('OK', 'accountDismiss', 'second');
+    } else if (f.stage === 'confirmOut') {
+      card.className = 'item card';
+      card.setAttribute('role', 'alert');
+      say('Sign this computer out of ' + server + '?', 'The terminal and the linked service use the same sign-in.');
+      add('Sign out of ' + server, 'signOutConfirm').setAttribute('data-focus', 'confirm');
+      add('Stay signed in', 'accountDismiss', 'second');
+    } else if (f.stage === 'leaving') say('Signing out of ' + server + '…');
+    else if (f.stage === 'out' || f.stage === 'note') {
+      say(String(f.message || ''));
+      add('OK', 'accountDismiss', 'second');
+    } else return null;
+    if (buttons.children ? buttons.children.length : buttons.firstChild) card.appendChild(buttons);
+    return card;
+  }
+
+  /** Who this computer is signed in as, in a sentence. */
+  function accountWords(account) {
+    var a = account && typeof account === 'object' ? account : {};
+    if (a.checking && !a.server) return 'Looking at the sign-in this computer has…';
+    if (a.server) return 'This computer is signed in to ' + String(a.server) + '.';
+    return a.checked ? 'This computer is not signed in to a server.' : 'Not checked yet.';
+  }
+
+  /** The agent's state as pairs of a name and what it is. */
+  function renderStatus(doc, parent, status) {
+    clear(parent);
+    var s = status && typeof status === 'object' ? status : {};
+    var fact = function (name, value, cls) {
+      parent.appendChild(el(doc, 'dt', '', name));
+      parent.appendChild(el(doc, 'dd', cls || '', value));
+    };
+    var words = { running: 'Running', starting: 'Starting…', failed: 'Did not start', stopped: 'Not running: it starts when it is needed' };
+    fact('Agent', (words[s.agent] || words.stopped) + (s.agent === 'running' && s.busy ? ', working on a turn' : ''), s.agent === 'failed' ? 'error' : '');
+    if (s.startError) fact('Why', String(s.startError), 'error');
+    if (s.lastExit) fact('Last time', String(s.lastExit), 'warn');
+    fact('LLeMbas CLI', String(s.command || 'lembas') + (s.resolved && s.resolved !== s.command ? ' → ' + String(s.resolved) : ''));
+    fact('CLI version', s.cliVersion ? String(s.cliVersion) : 'Known once the agent has started');
+    fact('This needs', 'LLeMbas CLI ' + String(s.minCli || '') + ' or newer');
+    if (s.tooOld) fact('Too old', String(s.tooOld), 'warn');
+    if (s.harness) fact('Harness', String(s.harness));
+    if (s.minClient) fact('Server asks for', 'this extension ' + String(s.minClient) + ' or newer', s.clientTooOld ? 'warn' : '');
+    if (s.clientTooOld) fact('Update', String(s.clientTooOld), 'warn');
+    fact('This extension', String(s.extension || ''));
+    fact('Works in', String(s.cwd || ''));
+    if (s.checked) fact('Signed in to', s.server ? String(s.server) : 'No server');
+  }
+
+  /** What editor commands left in the panel: an instruction to type, a rewrite under way, changes to answer. */
+  function renderTasks(doc, parent, tasks, typed, post) {
+    clear(parent);
+    var list = (Array.isArray(tasks) ? tasks : []).filter(function (t) {
+      return t && typeof t.id === 'string';
+    });
+    list.forEach(function (t) {
+      var card = el(doc, 'div', 'task ' + String(t.kind).replace(/[^a-z]/g, ''));
+      card.setAttribute('data-task', t.id);
+      card.appendChild(el(doc, 'div', 'task-title', String(t.title || '')));
+      if (t.detail) card.appendChild(el(doc, 'div', 'task-detail', String(t.detail)));
+      var row = el(doc, 'div', 'task-buttons');
+      if (t.kind === 'instruction') {
+        var inp = el(doc, 'input', 'q-input');
+        inp.setAttribute('type', 'text');
+        inp.setAttribute('maxlength', '20000');
+        inp.setAttribute('placeholder', String(t.placeholder || ''));
+        inp.setAttribute('aria-label', String(t.title || 'Instruction'));
+        inp.setAttribute('data-focus', 'task-' + t.id);
+        inp.value = (typed && typed[t.id]) || '';
+        var go = function () {
+          var text = String(inp.value || '');
+          if (!text.trim()) return;
+          if (typed) delete typed[t.id];
+          post({ type: 'instruction', id: t.id, text: text });
+        };
+        var stop = function () {
+          if (typed) delete typed[t.id];
+          post({ type: 'cancelTask', id: t.id });
+        };
+        inp.addEventListener('input', function () {
+          if (typed) typed[t.id] = inp.value;
+        });
+        inp.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            go();
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            stop();
+          }
+        });
+        card.appendChild(inp);
+        row.appendChild(button(doc, String(t.action || 'Go'), '', go));
+        row.appendChild(button(doc, 'Cancel', 'second', stop));
+      } else if (t.kind === 'working') {
+        row.appendChild(button(doc, 'Cancel', 'second', function () {
+          post({ type: 'cancelTask', id: t.id });
+        }));
+      } else if (t.kind === 'proposal') {
+        row.appendChild(button(doc, 'Accept all', '', function () {
+          post({ type: 'proposal', id: t.id, answer: 'accept' });
+        }));
+        row.appendChild(button(doc, 'Reject all', 'second', function () {
+          post({ type: 'proposal', id: t.id, answer: 'reject' });
+        }));
+        row.appendChild(button(doc, 'Show as a diff', 'second', function () {
+          post({ type: 'proposal', id: t.id, answer: 'show' });
+        }));
+      }
+      card.appendChild(row);
+      parent.appendChild(card);
+    });
+    return list.length;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { buildBlocks: buildBlocks, buildInline: buildInline, renderItem: renderItem };
+    module.exports = {
+      buildBlocks: buildBlocks,
+      buildInline: buildInline,
+      renderItem: renderItem,
+      VIEWS: VIEWS,
+      BESIDE: BESIDE,
+      checkNav: checkNav,
+      restoreNav: restoreNav,
+      navReduce: navReduce,
+      tabKey: tabKey,
+      originWords: originWords,
+      renderSessions: renderSessions,
+      modelChoices: modelChoices,
+      renderAccountFlow: renderAccountFlow,
+      accountWords: accountWords,
+      renderStatus: renderStatus,
+      renderTasks: renderTasks,
+    };
     return;
   }
 
@@ -438,41 +792,175 @@
 
   var vscode = acquireVsCodeApi();
   var doc = document;
-  var log = doc.getElementById('log');
-  var empty = doc.getElementById('empty');
-  var teamBar = doc.getElementById('team-bar');
-  var connDot = doc.getElementById('conn-dot');
-  var modeDot = doc.getElementById('mode-dot');
-  var sessionTitle = doc.getElementById('session-title');
-  var compactBtn = doc.getElementById('compact');
-  var settingsToggle = doc.getElementById('settings-toggle');
-  var settingsPanel = doc.getElementById('settings-panel');
-  var acTokens = doc.getElementById('ac-tokens');
-  var acTokensVal = doc.getElementById('ac-tokens-val');
-  var acLength = doc.getElementById('ac-length');
-  var acInstructions = doc.getElementById('ac-instructions');
-  var acAuto = doc.getElementById('ac-auto');
-  var chatThinking = doc.getElementById('chat-thinking');
-  var prompt = doc.getElementById('prompt');
-  var send = doc.getElementById('send');
-  var stopBtn = doc.getElementById('stop');
-  var mode = doc.getElementById('mode');
-  var model = doc.getElementById('model');
-  var attached = doc.getElementById('attached');
-  var attachedLabel = doc.getElementById('attached-label');
-  var working = doc.getElementById('working');
-  var workingText = doc.getElementById('working-text');
-  var usageEl = doc.getElementById('usage');
-  var popup = doc.getElementById('popup');
-  var state = { busy: false, connected: false, modes: [], models: [], mode: null, model: null, commands: [], progress: '', canSteer: false, canCompact: false, title: '', usage: null, team: null };
+  var $ = function (id) {
+    return doc.getElementById(id);
+  };
+  var stage = $('stage');
+  var tabs = $('tabs');
+  var log = $('log');
+  var empty = $('empty');
+  var teamBar = $('team-bar');
+  var connDot = $('conn-dot');
+  var modeDot = $('mode-dot');
+  var sessionTitle = $('session-title');
+  var compactBtn = $('compact');
+  var prompt = $('prompt');
+  var send = $('send');
+  var stopBtn = $('stop');
+  var mode = $('mode');
+  var modelName = $('model-name');
+  var attached = $('attached');
+  var attachedLabel = $('attached-label');
+  var working = $('working');
+  var workingText = $('working-text');
+  var usageEl = $('usage');
+  var popup = $('popup');
+  var tasksEl = $('tasks');
+  var state = { busy: false, connected: false, session: false, modes: [], models: [], mode: null, model: null, commands: [], progress: '', canSteer: false, canCompact: false, title: '', usage: null, team: null };
   var nodes = {};
   var uiState = { openDetails: {} };
   var popupState = { kind: '', tokenStart: 0, tokenEnd: 0, items: [], index: 0 };
   var fileSearchSeq = 0;
+  var searchFor = {}; // seq -> 'popup' | 'sheet'
+  var saved = restoreNav(vscode.getState());
+  var nav = { view: 'chat', split: '' };
+  var opener = null; // what had the keyboard when a pane was opened beside the conversation
+  var chatScroll = null; // where the conversation was when another view took the frame
+  var data = { models: null, sessions: null, account: null, status: null, config: null, tasks: [] };
+  var waiting = {}; // the cards of the conversation that are open
+  var sessionsUi = { confirm: '' };
+  var typed = {}; // task id -> what is typed into its instruction so far
+  var levelChosen = {}; // setting -> the level the person picked for their next change
+  var filesState = { items: [], index: 0, timer: null };
+
+  function keep() {
+    vscode.setState({ draft: prompt.value, view: nav.view, split: nav.split });
+  }
+
+  /** What stays in the page: moving between views needs no word from the extension. */
+  function local(msg) {
+    if (msg.go === 'addFile') return addFileHere();
+    if (typeof msg.go === 'string') return go({ type: 'beside', view: msg.go }, msg.focus);
+    return undefined;
+  }
 
   function post(msg) {
+    if (msg && msg.type === 'local') return local(msg);
     vscode.postMessage(msg);
+    return undefined;
   }
+
+  // What a screen reader is told: that a turn began or ended, that something waits for an
+  // answer, which view is in front -- not every piece of a reply as it is drawn again.
+  var announceEl = $('announce');
+  var lastAnnounced = '';
+  function announce(text) {
+    if (!announceEl || text === lastAnnounced) return;
+    lastAnnounced = text;
+    announceEl.textContent = text;
+  }
+
+  // ---- moving between the views ---------------------------------------------------------
+
+  function paneOf(id) {
+    return $('view-' + id);
+  }
+
+  function focusIn(id, wanted) {
+    var pane = paneOf(id);
+    if (!pane) return;
+    var target = null;
+    if (wanted) target = $(wanted) || pane.querySelector('[data-focus="' + String(wanted).replace(/[^A-Za-z0-9_-]/g, '') + '"]');
+    if (!target && id === 'chat') target = prompt;
+    if (!target) target = pane.querySelector('[data-focus="confirm"]') || pane.querySelector('.pane-body input:not([type="hidden"]):not(:disabled), .pane-body select:not(:disabled), .pane-body button:not(:disabled)') || pane;
+    if (target && typeof target.focus === 'function') target.focus();
+  }
+
+  function draw() {
+    var all = VIEWS.concat(['files']);
+    all.forEach(function (id) {
+      var pane = paneOf(id);
+      if (pane) pane.hidden = !(id === nav.view || id === nav.split);
+    });
+    stage.className = 'stage' + (nav.split ? ' split' : '');
+    VIEWS.forEach(function (id) {
+      var tab = $('tab-' + id);
+      if (!tab) return;
+      var on = id === nav.view;
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.setAttribute('tabindex', on ? '0' : '-1');
+      tab.className = 'tab' + (id === nav.split ? ' is-beside' : '');
+    });
+    var asks = nav.view !== 'chat' && Object.keys(waiting).length > 0;
+    var chatTab = $('tab-chat');
+    chatTab.className += asks ? ' needs-you' : '';
+    chatTab.setAttribute('title', asks ? 'Chat: LLeMbas waits for your answer' : 'Chat');
+  }
+
+  function need(id) {
+    if (id === 'models' || id === 'autocomplete') post({ type: 'load', what: 'models' });
+    if (id === 'sessions') post({ type: 'load', what: 'sessions' });
+    if (id === 'account') post({ type: 'load', what: 'account' });
+    if (id === 'status') post({ type: 'load', what: 'status' });
+    if (id === 'settings' || id === 'autocomplete' || id === 'account') post({ type: 'load', what: 'config' });
+  }
+
+  /**
+   * Go somewhere. `focus`: move the keyboard into what opened (`true`, or the id of a control);
+   * left out when the person is walking the tab strip with the arrow keys, which keeps the focus.
+   */
+  function go(ev, focus) {
+    var before = nav;
+    var next = navReduce(nav, ev);
+    var chatWasShown = before.view === 'chat';
+    if (chatWasShown && next.view !== 'chat') chatScroll = { top: log.scrollTop, stick: atBottom() };
+    if (ev.type === 'beside' && !before.split) opener = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : prompt;
+    nav = next;
+    draw();
+    keep();
+    if (!chatWasShown && next.view === 'chat' && chatScroll) {
+      log.scrollTop = chatScroll.stick ? log.scrollHeight : chatScroll.top;
+      chatScroll = null;
+    }
+    var shown = next.split || next.view;
+    if (shown !== 'chat' && (shown !== (before.split || before.view) || ev.reload)) need(shown);
+    if (shown !== (before.split || before.view)) announce(shown === 'chat' ? 'The conversation' : (paneOf(shown).querySelector('.pane-title') || {}).textContent + (next.split ? ', beside the conversation' : ''));
+    if (ev.type === 'close') {
+      var back = opener && doc.body.contains(opener) && !opener.disabled ? opener : prompt;
+      opener = null;
+      back.focus();
+    } else if (focus) focusIn(shown, focus === true ? '' : focus);
+  }
+
+  tabs.addEventListener('click', function (ev) {
+    var t = ev.target;
+    while (t && t !== tabs && !(t.getAttribute && t.getAttribute('role') === 'tab')) t = t.parentNode;
+    if (t && t !== tabs) go({ type: 'tab', view: t.getAttribute('data-view') });
+  });
+  tabs.addEventListener('keydown', function (ev) {
+    var to = tabKey(nav.view, ev.key);
+    if (!to) return;
+    ev.preventDefault();
+    go({ type: 'tab', view: to });
+    $('tab-' + to).focus();
+  });
+  stage.addEventListener('click', function (ev) {
+    var t = ev.target;
+    while (t && t !== stage) {
+      if (t.getAttribute && t.getAttribute('data-close')) return go({ type: 'close' });
+      if (t.getAttribute && t.getAttribute('data-goto')) return go(nav.split ? { type: 'beside', view: t.getAttribute('data-goto') } : { type: 'tab', view: t.getAttribute('data-goto') }, true);
+      t = t.parentNode;
+    }
+    return undefined;
+  });
+  // Esc closes what is beside the conversation and gives the keyboard back to where it was.
+  doc.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || !nav.split) return;
+    ev.preventDefault();
+    go({ type: 'close' });
+  });
+
+  // ---- the conversation -------------------------------------------------------------------
 
   function atBottom() {
     return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
@@ -495,6 +983,10 @@
     } else if (item.kind === 'note' && (item.level === 'error' || item.level === 'warn') && !nodes[item.id]) {
       announce(String(item.text));
     }
+    // Something to answer is in the conversation: its tab says so while another view has the frame.
+    if (item.state === 'open') waiting[item.id] = true;
+    else delete waiting[item.id];
+    draw();
     var fresh = renderItem(doc, item, post, uiState);
     var old = nodes[item.id];
     if (old && old.parentNode === log) log.replaceChild(fresh, old);
@@ -510,8 +1002,10 @@
       if (ch !== empty) log.removeChild(ch);
     });
     nodes = {};
+    waiting = {};
     uiState.openDetails = {};
     (items || []).forEach(upsert);
+    draw();
     syncEmpty();
     log.scrollTop = log.scrollHeight;
   }
@@ -566,7 +1060,8 @@
     if (s.busy !== state.busy) announce(s.busy ? 'LLeMbas is working' : 'LLeMbas has finished');
     state = s;
     fill(mode, s.modes || [], s.mode, 'Mode');
-    fill(model, s.models || [], s.model, 'Model');
+    if (modelName) modelName.textContent = s.model ? String(s.model).split('/').pop() : 'Model';
+    $('model-open').setAttribute('title', (s.model ? 'Model: ' + s.model + '. ' : '') + 'Models, beside the conversation');
     if (stopBtn) stopBtn.hidden = !s.busy;
     send.textContent = s.busy ? (s.canSteer ? 'Steer' : 'Stop') : 'Send';
     if (working) working.hidden = !s.busy;
@@ -593,7 +1088,7 @@
     renderTeam(s.team);
     // Mode can be switched live mid-run (Edit <-> Auto, etc.).
     mode.disabled = (s.modes || []).length === 0;
-    model.disabled = model.disabled || !!s.busy;
+    showModels();
   }
 
   // ---- @file and /command autocomplete popup -------------------------------------------
@@ -608,16 +1103,6 @@
       prompt.setAttribute('aria-expanded', 'false');
       prompt.removeAttribute('aria-activedescendant');
     }
-  }
-
-  // What a screen reader is told: that a turn began or ended, and that something waits for an
-  // answer -- not every piece of a reply as it is drawn again.
-  var announceEl = doc.getElementById('announce');
-  var lastAnnounced = '';
-  function announce(text) {
-    if (!announceEl || text === lastAnnounced) return;
-    lastAnnounced = text;
-    announceEl.textContent = text;
   }
 
   function renderPopup() {
@@ -653,10 +1138,17 @@
     prompt.value = before + inserted + after;
     var pos = (before + inserted).length;
     prompt.setSelectionRange(pos, pos);
-    vscode.setState({ draft: prompt.value });
+    keep();
     autoRows();
     hidePopup();
     prompt.focus();
+  }
+
+  function searchFiles(query, target) {
+    var seq = ++fileSearchSeq;
+    searchFor = {};
+    searchFor[seq] = target;
+    post({ type: 'searchFiles', query: String(query).slice(0, 400).replace(/[\u0000-\u001f\u007f]/g, ' '), seq: seq });
   }
 
   function checkPopup() {
@@ -683,12 +1175,23 @@
     var at = /(?:^|\s)@([^\s@]*)$/.exec(before);
     if (at) {
       var start = pos - at[1].length - 1;
-      var seq = ++fileSearchSeq;
       popupState = { kind: 'file', tokenStart: start, tokenEnd: pos, items: popupState.kind === 'file' ? popupState.items : [], index: 0 };
-      post({ type: 'searchFiles', query: at[1], seq: seq });
+      searchFiles(at[1], 'popup');
       return;
     }
     hidePopup();
+  }
+
+  /** "Add a file": an `@` in the composer, and the list of the project's files under it. */
+  function addFileHere() {
+    if (nav.view !== 'chat') go({ type: 'tab', view: 'chat' });
+    var cur = prompt.value;
+    prompt.value = cur && !/\s$/.test(cur) ? cur + ' @' : cur + '@';
+    prompt.focus();
+    prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+    autoRows();
+    keep();
+    checkPopup();
   }
 
   function submit() {
@@ -698,7 +1201,7 @@
         post({ type: 'steer', text: text });
         prompt.value = '';
         autoRows();
-        vscode.setState({ draft: '' });
+        keep();
         hidePopup();
         return;
       }
@@ -709,7 +1212,7 @@
     post({ type: 'send', text: text });
     prompt.value = '';
     autoRows();
-    vscode.setState({ draft: '' });
+    keep();
     hidePopup();
   }
 
@@ -729,12 +1232,11 @@
       var btn = ev.target;
       while (btn && btn !== empty) {
         var act = btn.getAttribute && btn.getAttribute('data-action');
-        if (act) {
-          post({ type: act });
-          return;
-        }
+        if (act === 'sessions' || act === 'addFile') return post({ type: 'local', go: act });
+        if (act) return post({ type: act });
         btn = btn.parentNode;
       }
+      return undefined;
     });
   }
   prompt.addEventListener('keydown', function (ev) {
@@ -762,35 +1264,28 @@
       ev.preventDefault();
       if (!state.busy || (state.canSteer && prompt.value.trim())) submit();
     }
+    return undefined;
   });
   prompt.addEventListener('input', function () {
     autoRows();
-    vscode.setState({ draft: prompt.value });
+    keep();
     checkPopup();
   });
-  doc.getElementById('new').addEventListener('click', function () {
+  $('new').addEventListener('click', function () {
     post({ type: 'new' });
   });
-  var sessionsBtn = doc.getElementById('sessions');
-  if (sessionsBtn) {
-    sessionsBtn.addEventListener('click', function () {
-      post({ type: 'sessions' });
-    });
-  }
-  var addFileBtn = doc.getElementById('add-file');
-  if (addFileBtn) {
-    addFileBtn.addEventListener('click', function () {
-      post({ type: 'addFile' });
-    });
-  }
-  doc.getElementById('detach').addEventListener('click', function () {
+  $('sessions').addEventListener('click', function () {
+    go({ type: 'beside', view: 'sessions' }, true);
+  });
+  $('model-open').addEventListener('click', function () {
+    go({ type: 'beside', view: 'models' }, 'm-session');
+  });
+  $('add-file').addEventListener('click', addFileHere);
+  $('detach').addEventListener('click', function () {
     post({ type: 'detach' });
   });
   mode.addEventListener('change', function () {
     if (mode.value) post({ type: 'setMode', id: mode.value });
-  });
-  model.addEventListener('change', function () {
-    if (model.value) post({ type: 'setModel', id: model.value });
   });
 
   function follow(target) {
@@ -810,6 +1305,7 @@
       }
       t = t.parentNode;
     }
+    return undefined;
   }
   log.addEventListener('click', function (ev) {
     follow(ev.target);
@@ -822,93 +1318,298 @@
     }
   });
 
-  function formatTokenReadout(n) {
-    var v = Number(n) || 0;
-    return v <= 0 ? 'Default' : v + ' tokens';
+  function showAttached(label) {
+    attached.hidden = !label;
+    attachedLabel.textContent = label ? 'Selection: ' + label : '';
   }
 
-  function applySettingsUi(cfg) {
-    if (!cfg || typeof cfg !== 'object') return;
-    var tokens = Math.max(0, Math.min(4096, Number(cfg.maxTokens) || 0));
-    var len = typeof cfg.length === 'string' ? cfg.length : 'auto';
-    if (acTokens) acTokens.value = String(tokens);
-    if (acTokensVal) acTokensVal.textContent = formatTokenReadout(tokens);
-    if (acLength) acLength.value = len;
-    if (acInstructions && doc.activeElement !== acInstructions) acInstructions.value = String(cfg.instructions || '');
-    if (acAuto) acAuto.checked = cfg.auto !== false;
-    if (chatThinking) chatThinking.checked = !!cfg.showThinking;
-    if (settingsPanel) {
-      var btns = settingsPanel.querySelectorAll('.preset-btn');
-      for (var i = 0; i < btns.length; i++) {
-        var b = btns[i];
-        var match = b.getAttribute('data-length') === len && Number(b.getAttribute('data-tokens')) === tokens;
-        b.className = 'mini preset-btn' + (match ? ' active' : '');
-      }
+  function showTasks(focus) {
+    var n = renderTasks(doc, tasksEl, data.tasks, typed, post);
+    tasksEl.hidden = n === 0;
+    if (focus) {
+      if (nav.view !== 'chat') go({ type: 'tab', view: 'chat' });
+      var target = tasksEl.querySelector('[data-focus="task-' + String(focus).replace(/[^A-Za-z0-9_-]/g, '') + '"]') || tasksEl.querySelector('button');
+      if (target) target.focus();
     }
   }
 
-  function pushSettings(patch) {
-    post({ type: 'updateSettings', settings: patch });
+  // ---- settings: every field of the table, read and written through the extension ---------
+
+  function settingEls() {
+    return Array.prototype.slice.call(doc.querySelectorAll('[data-setting]'));
   }
 
-  if (settingsToggle && settingsPanel) {
-    settingsToggle.addEventListener('click', function () {
-      var open = settingsPanel.hidden;
-      settingsPanel.hidden = !open;
-      settingsToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  function levelOf(key, elx) {
+    var sel = $(elx.id + '-level');
+    return sel && sel.value === 'workspace' ? 'workspace' : 'user';
+  }
+
+  function syncLevel(elx) {
+    var key = elx.getAttribute('data-setting');
+    var cfg = data.config && data.config.values ? data.config.values[key] : null;
+    var sel = $(elx.id + '-level');
+    var resetBtn = $(elx.id + '-reset');
+    if (!cfg || !sel) return;
+    if (sel.tagName === 'SELECT') {
+      var ws = sel.querySelector('option[value="workspace"]');
+      if (ws) ws.disabled = !data.config.workspace;
+      if (!data.config.workspace) sel.value = 'user';
+    }
+    var level = levelOf(key, elx);
+    if (resetBtn) resetBtn.disabled = !(level === 'workspace' ? cfg.workspace : cfg.user);
+  }
+
+  function showConfig() {
+    if (!data.config || !data.config.values) return;
+    settingEls().forEach(function (elx) {
+      var key = elx.getAttribute('data-setting');
+      var cfg = data.config.values[key];
+      if (!cfg) return;
+      // What is being typed is not written over by its own echo.
+      if (doc.activeElement !== elx) {
+        if (elx.type === 'checkbox') elx.checked = !!cfg.value;
+        else elx.value = String(cfg.value === null || cfg.value === undefined ? '' : cfg.value);
+      }
+      var origin = $(elx.id + '-origin');
+      if (origin) origin.textContent = originWords(cfg);
+      var sel = $(elx.id + '-level');
+      if (sel && sel.tagName === 'SELECT' && !levelChosen[key]) sel.value = cfg.from === 'workspace' && data.config.workspace ? 'workspace' : 'user';
+      syncLevel(elx);
     });
-    settingsPanel.addEventListener('click', function (ev) {
-      var btn = ev.target;
-      if (btn && btn.className && String(btn.className).indexOf('preset-btn') >= 0) {
-        var len = btn.getAttribute('data-length') || 'auto';
-        var toks = Number(btn.getAttribute('data-tokens')) || 0;
-        applySettingsUi({
-          maxTokens: toks,
-          length: len,
-          instructions: acInstructions ? acInstructions.value : '',
-          auto: acAuto ? acAuto.checked : true,
-          showThinking: chatThinking ? chatThinking.checked : false,
-        });
-        pushSettings({ maxTokens: toks, length: len });
+  }
+
+  settingEls().forEach(function (elx) {
+    var key = elx.getAttribute('data-setting');
+    elx.addEventListener('change', function () {
+      var value;
+      if (elx.type === 'checkbox') value = !!elx.checked;
+      else if (elx.type === 'number') {
+        value = Number(elx.value);
+        if (elx.value.trim() === '' || !Number.isInteger(value) || !elx.checkValidity()) {
+          announce('That is not a number this setting takes.');
+          return;
+        }
+      } else value = String(elx.value);
+      post({ type: 'setSetting', key: key, value: value, target: levelOf(key, elx) });
+    });
+    var sel = $(elx.id + '-level');
+    if (sel && sel.tagName === 'SELECT') {
+      sel.addEventListener('change', function () {
+        levelChosen[key] = true;
+        syncLevel(elx);
+      });
+    }
+    var resetBtn = $(elx.id + '-reset');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        post({ type: 'resetSetting', key: key, target: levelOf(key, elx) });
+      });
+    }
+  });
+  $('open-settings-ui').addEventListener('click', function () {
+    post({ type: 'openSettingsUi' });
+  });
+
+  // ---- models -----------------------------------------------------------------------------
+
+  function fillChoices(select, choice) {
+    var focused = doc.activeElement === select;
+    while (select.firstChild) select.removeChild(select.firstChild);
+    choice.options.forEach(function (o) {
+      var opt = el(doc, 'option', '', o.label);
+      opt.value = o.value;
+      if (o.value === choice.value) opt.selected = true;
+      select.appendChild(opt);
+    });
+    select.value = choice.value;
+    select.disabled = !!choice.disabled;
+    if (focused && !select.disabled) select.focus();
+  }
+
+  var MODEL_HINTS = {
+    session: 'The model of the session that is open, for that session only.',
+    main: 'The model new sessions and rewrites start with.',
+    autocomplete: 'The model that suggests as you type.',
+  };
+
+  function showModels() {
+    var d = data.models || {};
+    var status = $('models-status');
+    status.className = 'pane-status' + (d.error ? ' error' : '');
+    status.textContent = d.loading ? 'Asking your server for its models…' : d.error ? String(d.error) : d.loaded ? (d.models || []).length + ' models from your server.' : '';
+    ['session', 'main', 'autocomplete'].forEach(function (kind) {
+      var choice = modelChoices(d, kind, state);
+      fillChoices($('m-' + kind), choice);
+      $('m-' + kind + '-hint').textContent = MODEL_HINTS[kind] + (choice.words ? ' ' + choice.words : '');
+      var keepSel = $('m-' + kind + '-keep');
+      if (keepSel) {
+        if (doc.activeElement !== keepSel) keepSel.value = choice.keep;
+        keepSel.disabled = !!choice.disabled;
       }
     });
+    $('models-effort').textContent = state.session && state.effort ? "This conversation's effort: " + state.effort + ' (set by the model and the CLI).' : '';
+    var ac = modelChoices(d, 'autocomplete', state);
+    $('ac-model-line').textContent = 'Autocomplete model: ' + (d.loaded ? (ac.words || 'not available').replace(/^Now: /, '') : 'not read yet.');
   }
-  if (acTokens) {
-    acTokens.addEventListener('input', function () {
-      if (acTokensVal) acTokensVal.textContent = formatTokenReadout(acTokens.value);
+
+  $('m-session').addEventListener('change', function () {
+    if ($('m-session').value) post({ type: 'setModel', id: $('m-session').value });
+  });
+  ['main', 'autocomplete'].forEach(function (kind) {
+    $('m-' + kind).addEventListener('change', function () {
+      post({ type: 'chooseModel', kind: kind, id: $('m-' + kind).value || null, keep: $('m-' + kind + '-keep').value === 'window' ? 'window' : 'account' });
     });
-    acTokens.addEventListener('change', function () {
-      pushSettings({ maxTokens: Number(acTokens.value) || 0 });
+  });
+  $('models-refresh').addEventListener('click', function () {
+    post({ type: 'load', what: 'models' });
+  });
+
+  // ---- sessions -----------------------------------------------------------------------------
+
+  function showSessions() {
+    var words = renderSessions(doc, $('sessions-list'), data.sessions || { loading: true }, $('sessions-filter').value, sessionsUi, post, function () {
+      showSessions();
+      focusIn('sessions', sessionsUi.confirm ? 'confirm' : 'sessions-filter');
     });
+    var status = $('sessions-status');
+    status.className = 'pane-status' + (data.sessions && data.sessions.error ? ' error' : '');
+    status.textContent = words;
   }
-  if (acLength) {
-    acLength.addEventListener('change', function () {
-      pushSettings({ length: acLength.value });
-    });
+  $('sessions-filter').addEventListener('input', showSessions);
+  $('sessions-refresh').addEventListener('click', function () {
+    post({ type: 'load', what: 'sessions' });
+  });
+  $('sessions-new').addEventListener('click', function () {
+    post({ type: 'new' });
+    go(nav.split ? { type: 'close' } : { type: 'tab', view: 'chat' }, true);
+  });
+
+  // ---- account ------------------------------------------------------------------------------
+
+  function showAccount() {
+    var a = data.account || {};
+    $('account-who').textContent = accountWords(a);
+    var flow = $('account-flow');
+    var hadFocus = flow.contains(doc.activeElement);
+    while (flow.firstChild) flow.removeChild(flow.firstChild);
+    var card = renderAccountFlow(doc, a, post);
+    if (card) flow.appendChild(card);
+    var busy = !!a.busy || !!(a.flow && (a.flow.stage === 'checking' || a.flow.stage === 'leaving'));
+    $('account-address').disabled = busy;
+    $('account-signin').disabled = busy;
+    $('account-signout').disabled = busy || !a.server;
+    $('account-refresh').disabled = busy || !!a.checking;
+    // A question that appeared takes the keyboard when the person was already answering here.
+    var ask = flow.querySelector('[data-focus="confirm"]');
+    if (ask && (hadFocus || doc.activeElement === $('account-signin') || doc.activeElement === $('account-signout') || doc.activeElement === $('account-address'))) ask.focus();
+    else if (hadFocus) {
+      var any = flow.querySelector('button') || $('account-address');
+      if (any && !any.disabled) any.focus();
+    }
   }
-  var instrTimer = null;
-  if (acInstructions) {
-    acInstructions.addEventListener('input', function () {
-      if (instrTimer) clearTimeout(instrTimer);
-      instrTimer = setTimeout(function () {
-        pushSettings({ instructions: acInstructions.value });
-      }, 300);
-    });
-    acInstructions.addEventListener('change', function () {
-      if (instrTimer) clearTimeout(instrTimer);
-      pushSettings({ instructions: acInstructions.value });
-    });
+  function signInTyped() {
+    var address = String($('account-address').value || '').trim();
+    if (!address) {
+      announce("Type your server's address first.");
+      return $('account-address').focus();
+    }
+    return post({ type: 'signIn', address: address.slice(0, 2048) });
   }
-  if (acAuto) {
-    acAuto.addEventListener('change', function () {
-      pushSettings({ auto: !!acAuto.checked });
+  $('account-signin').addEventListener('click', signInTyped);
+  $('account-address').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && !ev.isComposing) {
+      ev.preventDefault();
+      signInTyped();
+    }
+  });
+  $('account-signout').addEventListener('click', function () {
+    post({ type: 'signOut' });
+  });
+  $('account-refresh').addEventListener('click', function () {
+    post({ type: 'load', what: 'account' });
+  });
+
+  // ---- status -------------------------------------------------------------------------------
+
+  function showStatus() {
+    var s = data.status || {};
+    renderStatus(doc, $('status-list'), s);
+    $('status-stderr').textContent = (Array.isArray(s.stderr) ? s.stderr : []).join('\n');
+    var problems = $('status-problems');
+    while (problems.firstChild) problems.removeChild(problems.firstChild);
+    var list = Array.isArray(s.problems) ? s.problems : [];
+    list.forEach(function (p) {
+      var row = el(doc, 'div', 'row plain-row error', String(p));
+      row.setAttribute('role', 'listitem');
+      problems.appendChild(row);
     });
+    if (!list.length) {
+      var none = el(doc, 'div', 'row plain-row', 'None since this window opened.');
+      none.setAttribute('role', 'listitem');
+      problems.appendChild(none);
+    }
   }
-  if (chatThinking) {
-    chatThinking.addEventListener('change', function () {
-      pushSettings({ showThinking: !!chatThinking.checked });
+  $('status-restart').addEventListener('click', function () {
+    post({ type: 'restartAgent' });
+  });
+  $('status-refresh').addEventListener('click', function () {
+    post({ type: 'load', what: 'status' });
+  });
+
+  // ---- open a file of the project -----------------------------------------------------------
+
+  function showFiles() {
+    var listEl = $('files-list');
+    var query = $('files-query');
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+    filesState.items.forEach(function (f, idx) {
+      var row = el(doc, 'div', 'row plain-row', f.path + (f.kind === 'dir' ? '/' : ''));
+      row.setAttribute('role', 'option');
+      row.setAttribute('id', 'files-option-' + idx);
+      row.setAttribute('aria-selected', idx === filesState.index ? 'true' : 'false');
+      row.addEventListener('click', function () {
+        openFound(idx);
+      });
+      listEl.appendChild(row);
     });
+    if (filesState.items.length) query.setAttribute('aria-activedescendant', 'files-option-' + filesState.index);
+    else query.removeAttribute('aria-activedescendant');
+    $('files-status').textContent = !query.value.trim() ? "Type part of a file's name." : filesState.items.length ? filesState.items.length + ' found. Enter opens the one marked.' : 'No file of this project matches.';
   }
+  function openFound(idx) {
+    var f = filesState.items[idx];
+    if (!f) return;
+    post({ type: 'openFile', path: f.path });
+    go({ type: 'close' });
+  }
+  $('files-query').addEventListener('input', function () {
+    if (filesState.timer) clearTimeout(filesState.timer);
+    filesState.timer = setTimeout(function () {
+      var q = $('files-query').value.trim();
+      if (!q) {
+        filesState.items = [];
+        return showFiles();
+      }
+      return searchFiles(q, 'sheet');
+    }, 120);
+  });
+  $('files-query').addEventListener('keydown', function (ev) {
+    var n = filesState.items.length;
+    if (ev.key === 'ArrowDown' && n) {
+      ev.preventDefault();
+      filesState.index = (filesState.index + 1) % n;
+      showFiles();
+    } else if (ev.key === 'ArrowUp' && n) {
+      ev.preventDefault();
+      filesState.index = (filesState.index - 1 + n) % n;
+      showFiles();
+    } else if (ev.key === 'Enter' && n) {
+      ev.preventDefault();
+      openFound(filesState.index);
+    }
+  });
+
+  // ---- what the extension says --------------------------------------------------------------
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;
@@ -917,19 +1618,62 @@
       reset(m.items);
       showState(m.state);
       showAttached(m.attached);
-      if (m.settings) applySettingsUi(m.settings);
+      if (m.config) {
+        data.config = m.config;
+        showConfig();
+      }
+      if (Array.isArray(m.tasks)) {
+        data.tasks = m.tasks;
+        showTasks();
+      }
     } else if (m.type === 'item') upsert(m.item);
     else if (m.type === 'state') showState(m.state);
-    else if (m.type === 'settings') applySettingsUi(m.settings);
-    else if (m.type === 'attached') showAttached(m.label);
-    else if (m.type === 'focus') prompt.focus();
-    else if (m.type === 'insertText' && typeof m.text === 'string') {
+    else if (m.type === 'config') {
+      data.config = m.config;
+      showConfig();
+    } else if (m.type === 'models') {
+      data.models = m.models;
+      showModels();
+    } else if (m.type === 'sessions') {
+      data.sessions = m.sessions;
+      showSessions();
+    } else if (m.type === 'account') {
+      data.account = m.account;
+      showAccount();
+    } else if (m.type === 'status') {
+      data.status = m.status;
+      showStatus();
+    } else if (m.type === 'tasks') {
+      data.tasks = Array.isArray(m.tasks) ? m.tasks : [];
+      showTasks(typeof m.focus === 'string' ? m.focus : '');
+    } else if (m.type === 'refused' && typeof m.text === 'string') {
+      // A write the extension did not take: said, and the field shows what is in force again.
+      announce(m.text);
+      showConfig();
+    } else if (m.type === 'show') {
+      // A command of the editor's: the panel opens where the command belongs.
+      var view = String(m.view || 'chat');
+      if (typeof m.address === 'string') $('account-address').value = m.address.slice(0, 2048);
+      if (view === 'chat') go(nav.split && m.keepBeside ? { type: 'noop' } : { type: 'tab', view: 'chat' }, typeof m.focus === 'string' ? m.focus : m.focus !== false);
+      else go(m.beside ? { type: 'beside', view: view, reload: true } : { type: 'tab', view: view, reload: true }, typeof m.focus === 'string' ? m.focus : m.focus !== false);
+    } else if (m.type === 'attached') showAttached(m.label);
+    else if (m.type === 'focus') {
+      if (nav.view !== 'chat') go({ type: 'tab', view: 'chat' });
+      prompt.focus();
+    } else if (m.type === 'insertText' && typeof m.text === 'string') {
       var cur = prompt.value;
       prompt.value = cur && !/\s$/.test(cur) ? cur + ' ' + m.text : cur + m.text;
       autoRows();
-      vscode.setState({ draft: prompt.value });
+      keep();
       prompt.focus();
-    } else if (m.type === 'files' && m.seq === fileSearchSeq && popupState.kind === 'file') {
+    } else if (m.type === 'addFile') addFileHere();
+    else if (m.type === 'files' && searchFor[m.seq] === 'sheet') {
+      filesState.items = (Array.isArray(m.files) ? m.files : []).slice(0, 40).filter(function (f) {
+        return f && typeof f.path === 'string' && f.kind !== 'dir';
+      });
+      filesState.index = 0;
+      showFiles();
+    } else if (m.type === 'files' && searchFor[m.seq] === 'popup' && popupState.kind === 'file') {
       popupState.items = (Array.isArray(m.files) ? m.files : []).slice(0, 14).map(function (entry) {
         var p = typeof entry === 'string' ? entry : String((entry && entry.path) || '');
         var isDir = typeof entry === 'object' && entry && entry.kind === 'dir';
@@ -949,15 +1693,18 @@
     }
   });
 
-  function showAttached(label) {
-    attached.hidden = !label;
-    attachedLabel.textContent = label ? 'Selection: ' + label : '';
-  }
-
-  var saved = vscode.getState();
-  if (saved && typeof saved.draft === 'string') {
+  // What was open before the page was made again: the view, what stood beside it, the draft.
+  if (saved.draft) {
     prompt.value = saved.draft;
     autoRows();
   }
+  nav = checkNav(saved);
+  draw();
+  showModels();
+  showSessions();
+  showAccount();
+  showStatus();
+  showFiles();
   post({ type: 'ready' });
+  if ((nav.split || nav.view) !== 'chat') need(nav.split || nav.view);
 })();

@@ -4,6 +4,12 @@
 // sign-in, the models, the tools and the permissions are the CLI's; the only thing set here is
 // which command starts it.
 //
+// The side panel is the whole of it: the conversation, the sessions, the models, every setting,
+// the sign-in and the agent's status are views of that one frame, and every command opens the
+// panel where it belongs. Nothing here asks through a Quick Pick, an input box or a notification
+// that wants an answer. What stays in the editor is what is about the text itself: the inline
+// suggestion, a rewrite's changes with their Accept / Reject lines, and the diff views.
+//
 // This file is the glue to the editor. Everything that can be tested without an editor lives
 // in src/ and never imports `vscode`.
 const vscode = require('vscode');
@@ -21,7 +27,9 @@ const markdown = require('./src/markdown');
 const media = require('./src/media');
 const { chatHtml } = require('./src/webview');
 const words = require('./src/words');
-const login = require('./src/login');
+const settings = require('./src/settings');
+const { validate } = require('./src/messages');
+const { Account } = require('./src/account');
 const { resolveCommand } = require('./src/agent');
 
 const DIFF_SCHEME = 'llembas-diff';
@@ -121,6 +129,7 @@ class Proposals {
     this.byDoc = new Map(); // document uri string -> { uri, hunks, n }
     this.applying = new Set(); // documents this extension is changing right now
     this.count = 0;
+    this.onChange = null; // told whenever what is proposed changed
     this.lensChanged = new vscode.EventEmitter();
     this.onDidChangeCodeLenses = this.lensChanged.event;
     this.removed = vscode.window.createTextEditorDecorationType({
@@ -179,6 +188,7 @@ class Proposals {
     for (const editor of vscode.window.visibleTextEditors) if (editor.document === doc) this.decorate(editor);
     const active = vscode.window.activeTextEditor;
     vscode.commands.executeCommand('setContext', 'llembas.hasProposal', !!(active && this.pending(active.document)));
+    if (this.onChange) this.onChange();
   }
 
   decorate(editor) {
@@ -334,6 +344,8 @@ class ChatView {
     this.shown = shown; // key -> a file the agent showed
     this.actions = actions;
     this.view = undefined;
+    this.ready = false; // the page has said it is there
+    this.later = new Map(); // what to tell the page once it is: the newest of each kind
     this.attached = null; // { editor, label }
     this.dirty = new Map();
     this.timer = null;
@@ -348,6 +360,7 @@ class ChatView {
 
   resolveWebviewView(view) {
     this.view = view;
+    this.ready = false;
     const webview = view.webview;
     webview.options = {
       enableScripts: true,
@@ -360,11 +373,36 @@ class ChatView {
       scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'chat.js')).toString(),
       styleUri: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'chat.css')).toString(),
       logoUri: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'logo.png')).toString(),
+      fields: this.actions.fields,
     });
     webview.onDidReceiveMessage((m) => this.receive(m));
     view.onDidDispose(() => {
-      if (this.view === view) this.view = undefined;
+      if (this.view === view) {
+        this.view = undefined;
+        this.ready = false;
+      }
     });
+  }
+
+  /** Tell the page now, or as soon as there is one: what opens a view must not be lost to a panel that was closed. */
+  postLater(message) {
+    if (this.ready) return this.post(message);
+    this.later.set(message.type, message);
+    return undefined;
+  }
+
+  /**
+   * Bring the panel forward on one of its views. `beside`: next to the conversation, which stays.
+   * `focus`: the control that takes the keyboard (`false`: none). `quiet`: without taking the
+   * keyboard from the editor.
+   */
+  async show(viewId, o) {
+    const how = o || {};
+    if (how.quiet && this.view) this.view.show(true);
+    else await vscode.commands.executeCommand(VIEW_ID + '.focus');
+    const message = { type: 'show', view: viewId, beside: !!how.beside, focus: how.focus === undefined ? true : how.focus };
+    if (typeof how.address === 'string') message.address = how.address;
+    this.postLater(message);
   }
 
   post(message) {
@@ -415,7 +453,8 @@ class ChatView {
       type: 'reset',
       items: this.chat.items.map((i) => this.present(i)),
       state: this.chat.state(),
-      settings: this.actions.uiSettings ? this.actions.uiSettings() : undefined,
+      config: this.actions.configState(),
+      tasks: this.actions.taskList(),
       attached: this.attached ? this.attached.label : '',
     });
   }
@@ -425,84 +464,71 @@ class ChatView {
     this.post({ type: 'attached', label: attached ? attached.label : '' });
   }
 
-  /** Bring the view forward. `keepFocus`: without taking the keyboard from the editor. */
-  async reveal(focusPrompt, keepFocus) {
-    if (keepFocus && this.view) return this.view.show(true);
+  /** Bring the panel forward as it is, without taking the keyboard from the editor. */
+  async reveal() {
+    if (this.view) return this.view.show(true);
     await vscode.commands.executeCommand(VIEW_ID + '.focus');
-    if (focusPrompt) this.post({ type: 'focus' });
     return undefined;
   }
 
-  receive(m) {
-    if (!m || typeof m !== 'object' || typeof m.type !== 'string') return;
+  /** What the page says. It is checked against the schema first (src/messages.js): type, shapes, lengths, enumerations. */
+  receive(raw) {
+    const m = validate(raw);
+    if (!m) return undefined;
     const a = this.actions;
     switch (m.type) {
-      case 'ready':
-        return this.reset();
+      case 'ready': {
+        this.ready = true;
+        this.reset();
+        const waiting = [...this.later.values()];
+        this.later.clear();
+        for (const message of waiting) this.post(message);
+        return undefined;
+      }
       case 'send':
-        if (typeof m.text === 'string' && m.text.trim() && m.text.length <= 1000000) a.sendTyped(m.text);
-        return undefined;
+        return a.sendTyped(m.text);
       case 'steer':
-        if (typeof m.text === 'string' && m.text.trim() && m.text.length <= 1000000) a.guard(this.chat.steer(m.text));
-        return undefined;
+        return a.guard(this.chat.steer(m.text));
       case 'stop':
         return this.chat.stop();
       case 'new':
         return a.newSession();
-      case 'signIn':
-        return a.guard(a.signIn());
       case 'compact':
         return a.guard(a.compact());
-      case 'sessions':
-        return a.guard(a.resumeSession());
       case 'explain':
         return a.guard(a.explain());
       case 'fix':
         return a.guard(a.fixProblems());
-      case 'addFile':
-        return a.guard(a.addFile());
       case 'copyCode':
-        if (typeof m.text === 'string' && vscode.env && vscode.env.clipboard && typeof vscode.env.clipboard.writeText === 'function') {
+        if (vscode.env && vscode.env.clipboard && typeof vscode.env.clipboard.writeText === 'function') {
           vscode.env.clipboard.writeText(m.text).then(undefined, () => {});
         }
         return undefined;
       case 'insertCode':
-        if (typeof m.text === 'string') a.guard(a.insertCode(m.text));
+        return a.guard(a.insertCode(m.text));
+      case 'searchFiles': {
+        const seq = m.seq;
+        a.searchFiles(m.query)
+          .then((files) => this.post({ type: 'files', seq, files }))
+          .catch(() => this.post({ type: 'files', seq, files: [] }));
         return undefined;
-      case 'updateSettings':
-        if (m.settings && typeof m.settings === 'object') a.guard(a.updateSettings(m.settings));
-        return undefined;
-      case 'searchFiles':
-        if (typeof m.query === 'string') {
-          const seq = m.seq;
-          a.searchFiles(m.query)
-            .then((files) => this.post({ type: 'files', seq, files }))
-            .catch(() => this.post({ type: 'files', seq, files: [] }));
-        }
-        return undefined;
+      }
       case 'detach':
         return this.attach(null);
       case 'setMode':
-        if (typeof m.id === 'string') a.guard(this.chat.setMode(m.id));
-        return undefined;
+        return a.guard(this.chat.setMode(m.id));
       case 'setModel':
-        if (typeof m.id === 'string') a.guard(this.chat.setModel(m.id));
-        return undefined;
+        return a.guard(this.chat.setModel(m.id));
       case 'answer':
-        if (typeof m.card === 'string' && typeof m.option === 'string') this.chat.answer(m.card, m.option);
-        return undefined;
+        return this.chat.answer(m.card, m.option);
       case 'answerQuestion':
-        if (typeof m.card === 'string' && Array.isArray(m.answers)) this.chat.answerQuestion(m.card, m.answers);
-        return undefined;
+        return this.chat.answerQuestion(m.card, m.answers);
       case 'dismissQuestion':
-        if (typeof m.card === 'string') this.chat.dismissQuestion(m.card);
-        return undefined;
+        return this.chat.dismissQuestion(m.card);
       case 'answerPlan':
-        if (typeof m.card === 'string' && typeof m.outcome === 'string') this.chat.answerPlan(m.card, m.outcome, m.value);
-        return undefined;
+        return this.chat.answerPlan(m.card, m.outcome, m.value);
       case 'showDiff':
-        if (typeof m.card === 'string') this.chat.reshow(m.card);
-        return undefined;
+        return this.chat.reshow(m.card);
       case 'openLink': {
         // The page is not trusted with the decision: the address is checked again here.
         const href = markdown.safeHref(m.href);
@@ -510,13 +536,46 @@ class ChatView {
         return undefined;
       }
       case 'openFile':
-        if (typeof m.path === 'string' && m.path.trim()) {
-          a.openFileAt(m.path.trim(), m.line, !!m.soft);
-        }
-        return undefined;
+        return a.openFileAt(m.path.trim(), m.line, !!m.soft);
       case 'openMedia':
-        if (typeof m.key === 'string') a.openShown(m.key);
-        return undefined;
+        return a.openShown(m.key);
+      // ---- the other views ----
+      case 'load':
+        return a.guard(a.load(m.what));
+      case 'setSetting':
+        return a.guard(a.writeSetting({ key: m.key, value: m.value, target: m.target }));
+      case 'resetSetting':
+        return a.guard(a.writeSetting({ key: m.key, target: m.target, reset: true }));
+      case 'openSettingsUi':
+        return a.openSettingsUi();
+      case 'chooseModel':
+        return a.guard(a.chooseModel(m.kind, m.id, m.keep));
+      case 'resume':
+        return a.guard(a.resume(m.id));
+      case 'deleteSession':
+        return a.guard(a.deleteSession(m.id));
+      case 'signIn':
+        return a.guard(a.account.begin(m.address));
+      case 'signInConfirm':
+        return a.guard(a.account.confirm());
+      case 'signInCancel':
+        return a.account.cancel();
+      case 'openApproval':
+        return a.openApproval();
+      case 'signOut':
+        return a.guard(a.account.askSignOut());
+      case 'signOutConfirm':
+        return a.guard(a.account.confirmSignOut());
+      case 'accountDismiss':
+        return a.account.dismiss();
+      case 'restartAgent':
+        return a.guard(a.restartAgent());
+      case 'instruction':
+        return a.answerTask(m.id, m.text);
+      case 'cancelTask':
+        return a.cancelTask(m.id);
+      case 'proposal':
+        return a.guard(a.answerProposal(m.id, m.answer));
       default:
         return undefined;
     }
@@ -528,13 +587,20 @@ class ChatView {
 let chat = null;
 let mediaDir = null;
 let cancelSignIn = null; // ends a sign-in that still waits when the window closes
+let autocompleteProblem = null; // why there are no suggestions: { text, command }
 
 function activate(context) {
+  autocompleteProblem = null;
   const output = vscode.window.createOutputChannel('LLeMbas');
   context.subscriptions.push(output);
   mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'llembas-vscode-'));
   const version = String((context.extension && context.extension.packageJSON && context.extension.packageJSON.version) || '0');
   const windowModel = { autocomplete: undefined, main: undefined }; // the quick switch: this window only, saved nowhere
+  // The settings as the panel shows them: every one the manifest contributes (src/settings.js).
+  const manifest = (context.extension && context.extension.packageJSON) || {};
+  const contributed = (manifest.contributes && manifest.contributes.configuration && manifest.contributes.configuration.properties) || {};
+  const fields = settings.fields(contributed);
+  const problems = []; // what went wrong lately, for the Status view
   const shown = new Map();
   let shownCount = 0;
   let rewrites = 0;
@@ -698,100 +764,79 @@ function activate(context) {
   chat.on('stderr', (text) => output.append(text));
   context.subscriptions.push({ dispose: () => chat.dispose() });
 
-  /** A failure as a message; one that says the CLI is not signed in offers to sign in. */
+  /** What went wrong is kept for the Status view, the newest last. */
+  function problem(text) {
+    problems.push(String(text).slice(0, 600));
+    while (problems.length > 12) problems.shift();
+    postStatus();
+  }
+
+  /**
+   * A failure is said in the panel: a note in the conversation, which offers the Account view
+   * when the CLI is not signed in. Never a notification that waits for an answer.
+   */
   const failed = (e) => {
-    if (!words.notSignedIn(e)) return vscode.window.showErrorMessage(say(e));
-    return vscode.window.showErrorMessage(say(e), 'Sign in').then((pick) => (pick ? guard(signIn()) : undefined));
+    const signedOut = words.notSignedIn(e);
+    const text = chat.words(e).trim();
+    const whole = text + (/[.!?…`]$/.test(text) ? '' : '.');
+    chat.note(whole, 'error', signedOut ? 'signIn' : undefined);
+    problem(whole);
+    view.reveal().then(undefined, () => {});
   };
   const guard = (promise) => Promise.resolve(promise).then(undefined, failed);
+  /** Said beside the editor and expecting no answer: what a command could not do there. */
+  const tell = (text, level) => {
+    if (level === 'warning') return vscode.window.showWarningMessage('LLeMbas: ' + text);
+    if (level === 'error') return vscode.window.showErrorMessage('LLeMbas: ' + text);
+    return vscode.window.showInformationMessage('LLeMbas: ' + text);
+  };
 
-  // ---- signing in and out ----
-
-  let signingIn = null; // the sign-in under way: { cancel }
+  // ---- signing in and out: the panel's Account view ----
 
   /** The program the agent is started as: the same one signs in and out. */
   const cliCommand = () => resolveCommand(String(config().get('command') || 'lembas'), process.env, os.homedir());
 
+  const account = new Account({
+    command: cliCommand,
+    commandName: () => String(config().get('command') || 'lembas'),
+    ca: () => String(config().get('login.caFile') || ''),
+  });
+  cancelSignIn = () => account.dispose();
+  account.on('change', () => view.post({ type: 'account', account: account.state() }));
+  account.on('signedIn', (done) => {
+    // A new agent, so the open chat works at once with the new sign-in.
+    chat.stopAgent(true);
+    autocompleteProblem = null;
+    completer.unblock();
+    const models = Number.isFinite(done.models) ? ` (${done.models} models)` : '';
+    chat.note(`Signed in to ${account.server}${models}. The next message starts a session.`);
+    showStatus();
+    postStatus();
+  });
+  account.on('signedOut', (message) => {
+    chat.stopAgent(true);
+    chat.note(message);
+    showStatus();
+    postStatus();
+  });
+
+  /** "Sign In": the Account view, and with an address the sign-in itself (which asks there before it replaces one). */
   async function signIn(address) {
-    if (signingIn) return vscode.window.showWarningMessage('LLeMbas: a sign-in is under way. Cancel it in its notification first.');
-    let server = typeof address === 'string' ? address.trim() : '';
-    if (!server) {
-      const typed = await vscode.window.showInputBox({
-        title: 'LLeMbas: sign in',
-        prompt: "Your LLeMbas server's address",
-        placeHolder: 'the address you open LLeMbas at in the browser',
-        ignoreFocusOut: true,
-      });
-      if (typed === undefined || !typed.trim()) return undefined;
-      server = typed.trim();
-    }
-    const command = cliCommand();
-    const ca = String(config().get('login.caFile') || '').trim();
-    const now = await login.current(command);
-    // The same server again, without a certificate: the CLI reads its login anew and replaces nothing.
-    if (now && !(login.sameServer(now, server) && !ca)) {
-      const go = `Sign in to ${server}`;
-      const pick = await vscode.window.showWarningMessage(
-        `LLeMbas: this computer is signed in to ${now}. The LLeMbas CLI keeps one sign-in: the terminal and the linked service use it too. Signing in to ${server} replaces it.`,
-        { modal: true },
-        go,
-      );
-      if (pick !== go) return undefined;
-    }
-    const r = await vscode.window
-      .withProgress({ location: vscode.ProgressLocation.Notification, title: `LLeMbas: signing in to ${server}`, cancellable: true }, (progress, token) => {
-        const run = login.signIn({
-          command,
-          address: server,
-          ca: ca || undefined,
-          onCode(ev) {
-            const where = (ev.instance && (ev.instance.name || ev.instance.base_url)) || server;
-            progress.report({ message: `approve the code ${String(ev.user_code)} at ${String(ev.verification_uri)}` });
-            chat.note(`To sign in to ${where}, approve the code ${String(ev.user_code)} at ${String(ev.verification_uri)}. The page is being opened in your browser.`);
-            // Only a web address is handed to the browser, whatever the program printed.
-            const url = login.webAddress(ev.verification_uri_complete) || login.webAddress(ev.verification_uri);
-            if (url) Promise.resolve(vscode.env.openExternal(vscode.Uri.parse(url, true))).then(undefined, () => {});
-          },
-        });
-        signingIn = run;
-        cancelSignIn = () => run.cancel();
-        token.onCancellationRequested(() => run.cancel());
-        return run.result;
-      })
-      .then(
-        (v) => v,
-        (e) => ({ ok: false, error: { message: String((e && e.message) || e) } }),
-      );
-    signingIn = null;
-    cancelSignIn = null;
-    if (r.ok) {
-      // A new agent, so the open chat works at once with the new sign-in.
-      chat.stopAgent(true);
-      completer.unblock();
-      const models = Number.isFinite(r.done.models) ? ` (${r.done.models} models)` : '';
-      chat.note(`Signed in to ${String(r.done.base_url || server)}${models}. The next message starts a session.`);
-      showStatus();
-      return vscode.window.showInformationMessage(`LLeMbas: signed in to ${String(r.done.base_url || server)}.`);
-    }
-    if (r.cancelled) return chat.note('Signing in was cancelled.');
-    const why = r.error.code === 'not_found' ? words.WORDS.not_found(String(config().get('command') || 'lembas')) : words.say(r.error);
-    chat.note('Not signed in: ' + why, 'error');
-    return vscode.window.showErrorMessage('LLeMbas: not signed in: ' + why);
+    const server = typeof address === 'string' ? address.trim() : '';
+    await view.show('account', { focus: 'account-address', address: server || undefined });
+    if (server) await account.begin(server);
+    else account.refresh().then(undefined, () => {});
   }
 
+  /** "Sign Out": the Account view asks, saying whose sign-in goes. */
   async function signOut() {
-    const command = cliCommand();
-    const now = await login.current(command);
-    if (!now) return vscode.window.showInformationMessage('LLeMbas: this computer is not signed in to a server.');
-    const go = `Sign out of ${now}`;
-    const pick = await vscode.window.showWarningMessage(`LLeMbas: sign this computer out of ${now}? The terminal and the linked service use the same sign-in.`, { modal: true }, go);
-    if (pick !== go) return undefined;
-    const r = await login.signOut(command);
-    if (!r.ok) return vscode.window.showErrorMessage('LLeMbas: not signed out: ' + r.message);
-    chat.stopAgent(true);
-    chat.note(r.message || `Signed out of ${now}.`);
-    showStatus();
-    return undefined;
+    await view.show('account', { focus: 'confirm' });
+    await account.askSignOut();
+  }
+
+  function openApproval() {
+    const url = account.approvalUrl();
+    if (url) Promise.resolve(vscode.env.openExternal(vscode.Uri.parse(url, true))).then(undefined, () => {});
   }
 
   // ---- what the editor shows, told to the agent ----
@@ -860,93 +905,200 @@ function activate(context) {
     return openRel;
   }
 
-  async function pickProjectFile(title, allowDirs) {
-    // The index answers a name, or part of one: with nothing typed it has only the files used lately.
-    const query = await vscode.window.showInputBox({ title, placeHolder: 'Part of the file\'s name' });
-    if (query === undefined || !query.trim()) return undefined;
-    const files = (await searchProjectFiles(query.trim())).filter((f) => allowDirs || f.kind !== 'dir');
-    if (!files.length) {
-      vscode.window.showInformationMessage(`LLeMbas: no file in this project matches "${query.trim()}".`);
-      return undefined;
-    }
-    if (files.length === 1) return files[0];
-    const picked = await vscode.window.showQuickPick(
-      files.map((f) => ({
-        label: (f.kind === 'dir' ? '$(folder) ' : '$(file) ') + f.path + (f.kind === 'dir' ? '/' : ''),
-        entry: f,
-      })),
-      { title, placeHolder: 'Choose a file' },
-    );
-    return picked ? picked.entry : undefined;
+  /** "Open File from Project Index": a search of the project's files, beside the conversation. */
+  function openIndexedFile() {
+    return view.show('files', { beside: true, focus: 'files-query' });
   }
 
-  async function openIndexedFile() {
-    const entry = await pickProjectFile('LLeMbas: open file from project index', false);
-    if (entry) await openFileAt(entry.path);
-  }
-
+  /** "Add File to Chat": an `@` in the composer, where the files of the project are listed as it is typed. */
   async function addFileToChat() {
-    const entry = await pickProjectFile('LLeMbas: add file to chat', true);
-    if (!entry) return;
-    await view.reveal(true);
-    const escaped = entry.path.replace(/([ #])/g, '\\$1') + (entry.kind === 'dir' ? '/' : '');
-    view.post({ type: 'insertText', text: `@${escaped} ` });
+    await view.show('chat', { focus: false });
+    view.postLater({ type: 'addFile' });
   }
 
-  async function resumeSession() {
-    if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is working. Stop it first.');
-    let list;
+  // ---- sessions: the panel's Sessions view ----
+
+  const listed = { loading: false, error: '', sessions: [] };
+  const sessionsState = () => ({ ...listed, canDelete: chat.has('delete'), current: chat.session || '', busy: chat.busy });
+  const postSessions = () => view.post({ type: 'sessions', sessions: sessionsState() });
+
+  async function loadSessions() {
+    listed.loading = true;
+    listed.error = '';
+    postSessions();
     try {
-      list = await chat.listSessions(40);
+      const list = await chat.listSessions(50);
+      listed.sessions = list
+        .filter((x) => x && typeof x.id === 'string' && x.id.length <= 200)
+        .map((x) => ({ id: x.id, title: String(x.title || '').slice(0, 300), model: String(x.model || '').slice(0, 200), updated: Number(x.updated) || 0 }));
     } catch (e) {
-      return vscode.window.showErrorMessage(say(e));
+      listed.sessions = [];
+      listed.error = chat.words(e);
     }
-    if (!list.length) return vscode.window.showInformationMessage('LLeMbas: no previous sessions in this folder.');
-    const picked = await vscode.window.showQuickPick(
-      list.map((s) => ({
-        label: String(s.title || s.id),
-        description: [s.model || '', s.updated ? new Date(s.updated).toISOString().slice(0, 16).replace('T', ' ') : ''].filter(Boolean).join(' · '),
-        id: s.id,
-      })),
-      { title: 'LLeMbas: resume a previous session', placeHolder: 'Choose a session' },
-    );
-    if (!picked) return undefined;
-    await view.reveal(true);
-    await chat.resumeSession(picked.id);
+    listed.loading = false;
+    postSessions();
+  }
+
+  /** Only a session the list showed is opened or deleted, whatever id the page sends. */
+  const isListed = (id) => listed.sessions.some((x) => x.id === id);
+
+  async function resume(id) {
+    if (!isListed(id)) return undefined;
+    if (chat.busy) {
+      listed.error = 'LLeMbas is working. Stop it first.';
+      return postSessions();
+    }
+    if (await chat.resumeSession(id)) {
+      postSessions();
+      await view.show('chat', { focus: true });
+    }
     return undefined;
   }
 
-  function uiSettings() {
-    const c = config();
-    return {
-      auto: !!c.get('complete.auto'),
-      maxTokens: Number(c.get('complete.maxTokens')) || 0,
-      length: String(c.get('complete.length') || 'auto'),
-      instructions: String(c.get('complete.instructions') || ''),
-      showThinking: !!c.get('chat.showThinking'),
-    };
+  async function deleteSession(id) {
+    if (!isListed(id)) return undefined;
+    if (!(await chat.deleteSession(id))) {
+      listed.error = chat.busy ? 'LLeMbas is working in that session. Stop it first.' : 'This LLeMbas CLI cannot delete a session.';
+      return postSessions();
+    }
+    return loadSessions();
   }
 
-  async function updateSettings(patch) {
+  // ---- settings: read and written as the editor's own, at the level the person chose ----
+
+  const hasWorkspace = () => !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length);
+
+  function configState() {
     const c = config();
-    if (typeof c.update !== 'function') return;
-    const target = vscode.ConfigurationTarget ? vscode.ConfigurationTarget.Global : true;
-    const tasks = [];
-    if (typeof patch.auto === 'boolean') tasks.push(c.update('complete.auto', patch.auto, target));
-    if (typeof patch.maxTokens === 'number' && Number.isFinite(patch.maxTokens)) {
-      const clamped = Math.max(0, Math.min(4096, Math.round(patch.maxTokens)));
-      tasks.push(c.update('complete.maxTokens', clamped, target));
+    const values = {};
+    for (const f of fields) values[f.key] = settings.levelsOf(f, typeof c.inspect === 'function' ? c.inspect(f.key) : undefined, c.get(f.key));
+    return { workspace: hasWorkspace(), values };
+  }
+  const postConfig = () => view.post({ type: 'config', config: configState() });
+
+  /**
+   * A change the panel asks for. It is checked against the table first: only a setting of
+   * LLeMbas, only a value of its declared type and range, only at a level it has.
+   */
+  async function writeSetting(wanted) {
+    const w = settings.checkWrite(fields, wanted);
+    const refuse = (why) => {
+      view.post({ type: 'refused', text: why });
+      postConfig();
+    };
+    if (!w.ok) return refuse(w.why);
+    if (w.target === 'workspace' && !hasWorkspace()) return refuse('Open a folder to keep a setting for it.');
+    try {
+      await config().update(w.key, w.value, w.target === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+    } catch (e) {
+      return refuse('The editor did not take the setting: ' + String((e && e.message) || e));
     }
-    if (typeof patch.length === 'string' && ['auto', 'words', 'line', 'block', 'file'].includes(patch.length)) {
-      tasks.push(c.update('complete.length', patch.length, target));
-    }
-    if (typeof patch.instructions === 'string') {
-      tasks.push(c.update('complete.instructions', patch.instructions.slice(0, 2000), target));
-    }
-    if (typeof patch.showThinking === 'boolean') tasks.push(c.update('chat.showThinking', patch.showThinking, target));
-    await Promise.all(tasks);
-    view.post({ type: 'settings', settings: uiSettings() });
+    postConfig();
     showStatus();
+    return undefined;
+  }
+
+  function openSettingsUi() {
+    const id = (context.extension && context.extension.id) || `${manifest.publisher || 'llembas'}.${manifest.name || 'llembas'}`;
+    return vscode.commands.executeCommand('workbench.action.openSettings', '@ext:' + id);
+  }
+
+  // ---- what an editor command leaves in the panel to be answered ----
+
+  const tasks = new Map(); // id -> { id, kind, title, detail, … }
+  let taskCount = 0;
+  const taskList = () => [...tasks.values()].map((t) => ({ id: t.id, kind: t.kind, title: t.title, detail: t.detail || '', placeholder: t.placeholder || '', action: t.action || '' }));
+  const postTasks = (focus) => view.postLater({ type: 'tasks', tasks: taskList(), focus: focus || '' });
+
+  /** Ask for an instruction in the panel (in place of an input box). Resolves the text, or `undefined` when it was put away. */
+  function askInstruction(title, placeholder, action) {
+    const id = 't' + ++taskCount;
+    return new Promise((resolve) => {
+      tasks.set(id, { id, kind: 'instruction', title, placeholder, action, resolve });
+      view.show('chat', { focus: false }).then(
+        () => postTasks(id),
+        () => postTasks(id),
+      );
+    });
+  }
+
+  function answerTask(id, text) {
+    const t = tasks.get(id);
+    if (!t || t.kind !== 'instruction') return;
+    tasks.delete(id);
+    postTasks();
+    // The keyboard goes back to the text the instruction is about.
+    vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup').then(undefined, () => {});
+    t.resolve(text);
+  }
+
+  function cancelTask(id) {
+    const t = tasks.get(id);
+    if (!t) return;
+    if (t.kind === 'instruction') {
+      tasks.delete(id);
+      postTasks();
+      vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup').then(undefined, () => {});
+      t.resolve(undefined);
+    } else if (t.kind === 'working' && t.cancel) t.cancel();
+  }
+
+  /** A request to the model that is being written: shown in the panel with what came so far, and a way to stop it. */
+  async function working(title, id, run) {
+    const tid = 't' + ++taskCount;
+    const task = { id: tid, kind: 'working', title, detail: 'Waiting for the model…', cancel: () => chat.notify('_lembas/edit/cancel', { id }) };
+    tasks.set(tid, task);
+    postTasks();
+    let written = 0;
+    let told = 0;
+    const onDelta = (p) => {
+      if (!p || p.id !== id || typeof p.delta !== 'string') return;
+      written += p.delta.length;
+      task.detail = `${written} characters so far`;
+      // The page is told a few times a second, not at every piece.
+      if (Date.now() - told < 250) return;
+      told = Date.now();
+      postTasks();
+    };
+    chat.on('editDelta', onDelta);
+    try {
+      return await run();
+    } finally {
+      chat.off('editDelta', onDelta);
+      tasks.delete(tid);
+      postTasks();
+    }
+  }
+
+  /** Changes shown in a file: answered there change by change, or here all at once. */
+  function proposed(doc, entry) {
+    const tid = 't' + ++taskCount;
+    tasks.set(tid, { id: tid, kind: 'proposal', doc, entry, title: '', detail: 'Nothing is written until you accept. Each change can be answered in the file too.' });
+    syncProposals();
+    view.reveal().then(undefined, () => {});
+  }
+
+  function syncProposals() {
+    let changed = false;
+    for (const t of [...tasks.values()]) {
+      if (t.kind !== 'proposal') continue;
+      const n = proposals.entry(t.doc) === t.entry ? t.entry.hunks.length : 0;
+      const title = `${n} change${n === 1 ? '' : 's'} proposed in ${path.basename(t.doc.uri.path) || 'the file'}`;
+      if (n === 0) tasks.delete(t.id);
+      else if (title !== t.title) t.title = title;
+      else continue;
+      changed = true;
+    }
+    if (changed) postTasks();
+  }
+  proposals.onChange = syncProposals;
+
+  async function answerProposal(id, answer) {
+    const t = tasks.get(id);
+    if (!t || t.kind !== 'proposal' || proposals.entry(t.doc) !== t.entry) return undefined;
+    if (answer === 'show') return proposals.showDiff(t.doc);
+    if (answer === 'accept') return proposals.accept(t.doc, t.entry.hunks.slice());
+    return proposals.reject(t.doc, t.entry.hunks.slice());
   }
 
   async function insertCode(text) {
@@ -970,41 +1122,70 @@ function activate(context) {
   async function toggleAutocomplete() {
     const c = config();
     const next = !c.get('complete.auto');
-    if (typeof c.update === 'function') {
-      const target = vscode.ConfigurationTarget ? vscode.ConfigurationTarget.Global : true;
-      await c.update('complete.auto', next, target);
-    }
-    view.post({ type: 'settings', settings: uiSettings() });
+    // Where the value in force is kept is where it is changed: a Workspace value is not left to outvote the new one.
+    const inspected = typeof c.inspect === 'function' ? c.inspect('complete.auto') : undefined;
+    const target = inspected && inspected.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await c.update('complete.auto', next, target);
+    postConfig();
     showStatus();
-    vscode.window.showInformationMessage(`LLeMbas: autocomplete as you type is ${next ? 'on' : 'off'}.`);
+    tell(`autocomplete as you type is ${next ? 'on' : 'off'}.`);
+  }
+
+  /** What a view of the panel asks for when it opens. */
+  function load(what) {
+    if (what === 'config') return postConfig();
+    if (what === 'models') return loadModels();
+    if (what === 'sessions') return loadSessions();
+    if (what === 'account') return account.refresh();
+    return postStatus();
+  }
+
+  /** "Restart the agent" in the Status view: stopped, and started again at once. */
+  async function restartAgent() {
+    chat.stopAgent(true);
+    autocompleteProblem = null;
+    completer.unblock();
+    await chat.connect(true);
+    showStatus();
+    postStatus();
   }
 
   const actions = {
     mediaDir,
+    fields,
     guard,
+    account,
     openFileAt,
     searchFiles: searchProjectFiles,
-    resumeSession,
-    addFile: addFileToChat,
     compact: compactSession,
     explain: () => explain(),
     fixProblems: () => fixProblems(),
     insertCode,
-    uiSettings,
-    updateSettings,
+    configState,
+    taskList,
+    load,
+    writeSetting,
+    openSettingsUi,
+    chooseModel: (kind, id, keep) => chooseModel(kind, id, keep),
+    resume,
+    deleteSession,
+    openApproval,
+    restartAgent,
+    answerTask,
+    cancelTask,
+    answerProposal,
     async sendTyped(text) {
       if (chat.busy) {
         if (chat.has('steer')) return chat.steer(text);
-        return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
+        return tell('the agent is still working on the last message. Stop it first.', 'warning');
       }
       let w = view.attached;
       if (!w && config().get('chat.sendEditorContext') && !text.startsWith('/')) w = seen(vscode.window.activeTextEditor, false);
       view.attach(null);
       return chat.send(text, w ? { editor: w.editor, label: w.label } : undefined);
     },
-    signIn: () => signIn(),
     async newSession() {
-      if (!(await chat.newSession())) vscode.window.showWarningMessage('LLeMbas is working. Stop it first.');
+      if (!(await chat.newSession())) tell('the agent is working. Stop it first.', 'warning');
     },
     async openShown(key) {
       const entry = shown.get(key);
@@ -1031,30 +1212,24 @@ function activate(context) {
   // A card must be seen to be answered: the view is brought forward when one arrives.
   chat.on('item', (item) => {
     if ((item.kind === 'card' || item.kind === 'question' || item.kind === 'plancard') && item.state === 'open') {
-      view.reveal(false, true).then(undefined, () => {});
+      view.reveal().then(undefined, () => {});
     }
   });
 
+  /** "Ask About the Selection": the selection goes with the next message, and the keyboard goes to the composer to type it. */
   async function ask() {
     const editor = vscode.window.activeTextEditor;
     const w = seen(editor, true);
     if (!w) return vscode.window.showInformationMessage('LLeMbas: select the text you want to ask about first.');
-    const question = await vscode.window.showInputBox({
-      title: `Ask LLeMbas about ${w.label}`,
-      placeHolder: 'Your question (leave empty to send the selection with your next message)',
-    });
-    if (question === undefined) return undefined;
-    await view.reveal(!question.trim());
-    if (!question.trim()) return view.attach(w);
-    if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
-    return chat.send(question, { editor: w.editor, label: w.label });
+    view.attach(w);
+    return view.show('chat', { focus: 'prompt' });
   }
 
   async function explain() {
     const editor = vscode.window.activeTextEditor;
     const w = seen(editor, true);
     if (!w) return vscode.window.showInformationMessage('LLeMbas: select the code you want explained first.');
-    await view.reveal(false);
+    await view.show('chat', { focus: false });
     if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
     return chat.send('Explain the selected code concisely, including any subtle behavior or edge cases.', { editor: w.editor, label: w.label });
   }
@@ -1066,7 +1241,7 @@ function activate(context) {
     if (!w || !w.editor || !w.editor.diagnostics || !w.editor.diagnostics.length) {
       return vscode.window.showInformationMessage('LLeMbas: no warnings or errors reported in this file.');
     }
-    await view.reveal(false);
+    await view.show('chat', { focus: false });
     if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
     return chat.send('Fix the reported diagnostics in this file.', { editor: w.editor, label: w.label });
   }
@@ -1081,10 +1256,8 @@ function activate(context) {
     rewriting.add(key);
     try {
       const line = editor.selection.active.line;
-      const instruction = await vscode.window.showInputBox({
-        title: 'Generate code at cursor',
-        placeHolder: 'Describe the code to write here',
-      });
+      const name = doc.uri.scheme === 'file' ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
+      const instruction = await askInstruction(`Generate code at ${name}:${line + 1}`, 'Describe the code to write there', 'Generate');
       if (!instruction || !instruction.trim()) return undefined;
       if (!(await chat.connect(false))) return vscode.window.showErrorMessage(say(chat.startError || 'the agent did not start'));
       if (!chat.has('editor')) return vscode.window.showWarningMessage('LLeMbas: this LLeMbas CLI cannot rewrite/generate yet. Update the CLI.');
@@ -1110,24 +1283,7 @@ function activate(context) {
       if (windowModel.main) params.model = windowModel.main;
       let r;
       try {
-        r = await vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Notification, title: 'LLeMbas is generating…', cancellable: true },
-          async (progress, token) => {
-            let written = 0;
-            const onDelta = (p) => {
-              if (!p || p.id !== id || typeof p.delta !== 'string') return;
-              written += p.delta.length;
-              progress.report({ message: `${written} characters` });
-            };
-            chat.on('editDelta', onDelta);
-            token.onCancellationRequested(() => chat.notify('_lembas/edit/cancel', { id }));
-            try {
-              return await chat.request('_lembas/edit', params);
-            } finally {
-              chat.off('editDelta', onDelta);
-            }
-          },
-        );
+        r = await working(`Generating code at ${name}:${line + 1}…`, id, () => chat.request('_lembas/edit', params));
       } catch (e) {
         return vscode.window.showErrorMessage(say(e));
       }
@@ -1139,7 +1295,8 @@ function activate(context) {
       if (fresh.length > 1 && fresh[fresh.length - 1] === '') fresh.pop();
       const hunks = hunksOf.propose(line, old, fresh);
       if (!hunks.length) return vscode.window.showInformationMessage('LLeMbas: nothing to insert.');
-      proposals.set(doc, hunks);
+      const made = proposals.set(doc, hunks);
+      proposed(doc, made);
       if (config().get('rewrite.openDiff')) proposals.showDiff(doc).then(undefined, () => {});
       return undefined;
     } finally {
@@ -1169,10 +1326,8 @@ function activate(context) {
     const sel = editor.selection;
     const { first, last } = hunksOf.wholeLines({ startLine: sel.start.line, endLine: sel.end.line, endCharacter: sel.end.character });
     const name = doc.uri.scheme === 'file' ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
-    const instruction = await vscode.window.showInputBox({
-      title: `Rewrite ${selectionLabel(name, first + 1, last + 1)}`,
-      placeHolder: 'What should change?',
-    });
+    const label = selectionLabel(name, first + 1, last + 1);
+    const instruction = await askInstruction(`Rewrite ${label}`, 'What should change?', 'Rewrite');
     if (!instruction || !instruction.trim()) return undefined;
     if (!(await chat.connect(false))) return vscode.window.showErrorMessage(say(chat.startError || 'the agent did not start'));
     if (!chat.has('editor')) {
@@ -1200,24 +1355,7 @@ function activate(context) {
     if (windowModel.main) params.model = windowModel.main;
     let r;
     try {
-      r = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: 'LLeMbas is rewriting…', cancellable: true },
-        async (progress, token) => {
-          let written = 0;
-          const onDelta = (p) => {
-            if (!p || p.id !== id || typeof p.delta !== 'string') return;
-            written += p.delta.length;
-            progress.report({ message: `${written} characters` });
-          };
-          chat.on('editDelta', onDelta);
-          token.onCancellationRequested(() => chat.notify('_lembas/edit/cancel', { id }));
-          try {
-            return await chat.request('_lembas/edit', params);
-          } finally {
-            chat.off('editDelta', onDelta);
-          }
-        },
-      );
+      r = await working(`Rewriting ${label}…`, id, () => chat.request('_lembas/edit', params));
     } catch (e) {
       return vscode.window.showErrorMessage(say(e));
     }
@@ -1233,16 +1371,9 @@ function activate(context) {
     const made = proposals.set(doc, hunks);
     rewriting.delete(doc.uri.toString()); // the proposal is up; what follows only waits for an answer
     if (config().get('rewrite.openDiff')) proposals.showDiff(doc).then(undefined, () => {});
-    const n = hunks.length;
-    const pick = await vscode.window.showInformationMessage(
-      `LLeMbas proposes ${n} change${n === 1 ? '' : 's'}. Nothing is written until you accept.`,
-      'Accept all',
-      'Reject all',
-    );
-    const entry = proposals.entry(doc);
-    if (!pick || entry !== made) return undefined; // answered through the code lenses meanwhile
-    if (pick === 'Accept all') return proposals.accept(doc, entry.hunks.slice());
-    return proposals.reject(doc, entry.hunks.slice());
+    // Answered in the file change by change (the Accept / Reject lines), or in the panel all at once.
+    proposed(doc, made);
+    return undefined;
   }
 
   // ---- autocomplete ----
@@ -1263,18 +1394,21 @@ function activate(context) {
     length: () => String(config().get('complete.length') || 'auto'),
     instructions: () => String(config().get('complete.instructions') || ''),
     onRefusal(reason, message) {
+      // Said once, expecting no answer: the status item marks it and opens the panel where it is put right.
+      let text;
+      let command = 'llembas.modelSettings';
       if (reason === 'no_model' || reason === 'not_allowed' || reason === 'unknown_model') {
-        const text = message || (reason === 'no_model' ? 'No autocomplete model is chosen.' : 'That model cannot be used for autocomplete.');
-        vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + text, 'Choose a model').then((pick) => {
-          if (pick) guard(pickModel('autocomplete'));
-        });
+        text = (message || (reason === 'no_model' ? 'No autocomplete model is chosen.' : 'That model cannot be used for autocomplete.')) + ' Choose one in the LLeMbas panel, under Models.';
+        command = 'llembas.chooseAutocompleteModel';
       } else if (reason === 'not_logged_in') {
-        vscode.window.showWarningMessage('LLeMbas: no suggestions: ' + chat.words({ message, data: { reason } }), 'Sign in').then((pick) => {
-          if (pick) guard(signIn());
-        });
-      } else {
-        vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + (message || 'autocomplete is not available here yet.'));
-      }
+        text = chat.words({ message, data: { reason } }) + ' The LLeMbas panel has it under Account.';
+        command = 'llembas.signIn';
+      } else text = message || 'autocomplete is not available here yet.';
+      autocompleteProblem = { text: 'No suggestions: ' + text, command };
+      problem(autocompleteProblem.text);
+      showStatus();
+      if (reason === 'not_logged_in') vscode.window.showWarningMessage('LLeMbas: no suggestions: ' + text);
+      else vscode.window.showInformationMessage('LLeMbas: no suggestions: ' + text);
     },
     onError(message, manual) {
       output.appendLine('autocomplete: ' + message);
@@ -1304,9 +1438,12 @@ function activate(context) {
   }
 
   chat.on('connected', () => {
+    autocompleteProblem = null;
     completer.unblock();
     warmActiveEditor(vscode.window.activeTextEditor);
+    postStatus();
   });
+  chat.on('stopped', () => postStatus());
 
   const inline = {
     async provideInlineCompletionItems(document, position, ctx, token) {
@@ -1345,8 +1482,8 @@ function activate(context) {
 
   // ---- the two model settings ----
 
+  // Beside the panel, for when it is closed: what autocomplete uses and whether it is on. A press opens the panel.
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
-  status.command = 'llembas.modelSettings';
   context.subscriptions.push(status);
   function showStatus() {
     const saved = chat.settings && chat.settings.autocomplete && chat.settings.autocomplete.model;
@@ -1354,119 +1491,121 @@ function activate(context) {
     const autoOn = !!config().get('complete.auto');
     const maxTok = Number(config().get('complete.maxTokens')) || 0;
     const len = String(config().get('complete.length') || 'auto');
-    const icon = chat.busy ? '$(sync~spin) ' : '$(sparkle) ';
+    const icon = chat.busy ? '$(sync~spin) ' : autocompleteProblem ? '$(warning) ' : '$(sparkle) ';
     const suffix = model ? ': ' + String(model).split('/').pop() : '';
     status.text = icon + 'LLeMbas' + suffix + (autoOn ? '' : ' (off)');
+    status.command = autocompleteProblem ? autocompleteProblem.command : 'llembas.modelSettings';
     const lines = [
       model
         ? `Autocomplete model: ${model}${windowModel.autocomplete ? ' (this window only)' : ''}`
         : 'Autocomplete model: not chosen',
       `Autocomplete: ${autoOn ? 'on' : 'off'} · scope: ${len}${maxTok ? ` · max ${maxTok} tokens` : ''}`,
     ];
+    if (autocompleteProblem) lines.unshift(autocompleteProblem.text);
     if (chat.mode) lines.push(`Session mode: ${chat.mode}`);
     if (chat.model) lines.push(`Session model: ${chat.model}`);
-    lines.push('Click to change models.');
+    lines.push('Click to open the LLeMbas panel.');
     status.tooltip = lines.join('\n');
     status.show();
   }
   showStatus();
   chat.on('state', showStatus);
 
-  /** Choose the autocomplete or the main model: saved in the account, or for this window only. */
-  async function pickModel(kind) {
-    const data = await chat.loadModels();
-    const setting = kind === 'autocomplete' ? data.autocomplete : data.main;
-    if (!setting) {
-      return vscode.window.showInformationMessage('LLeMbas: this LLeMbas CLI or its server does not keep the editor\'s model settings yet. Update them.');
+  // ---- the agent's state: the panel's Status view ----
+
+  function postStatus() {
+    view.post({
+      type: 'status',
+      status: {
+        ...chat.status(),
+        command: String(config().get('command') || 'lembas'),
+        resolved: cliCommand(),
+        extension: version,
+        cwd: chat.sessionCwd || workingDirectory(),
+        problems: problems.slice(),
+        checked: account.checked,
+        server: account.server,
+      },
+    });
+  }
+
+  // ---- the models: the panel's Models view ----
+
+  const modelsRead = { loading: false, loaded: false, error: '' };
+  const modelsState = () => ({
+    ...modelsRead,
+    models: chat.models.map((m) => ({ id: String(m.id), name: String(m.name || m.id), for: Array.isArray(m.for) ? m.for.map(String) : undefined })),
+    main: (chat.settings && chat.settings.main) || null,
+    autocomplete: (chat.settings && chat.settings.autocomplete) || null,
+    window: { main: windowModel.main || '', autocomplete: windowModel.autocomplete || '' },
+  });
+  const postModels = () => view.post({ type: 'models', models: modelsState() });
+
+  async function loadModels() {
+    modelsRead.loading = true;
+    modelsRead.error = '';
+    postModels();
+    try {
+      await chat.loadModels();
+      modelsRead.loaded = true;
+    } catch (e) {
+      modelsRead.error = chat.words(e);
     }
-    const savedNow = setting.model || null;
-    const windowNow = windowModel[kind];
-    const items = data.models
-      .filter((m) => !Array.isArray(m.for) || m.for.includes(kind))
-      .map((m) => ({
-        label: String(m.name || m.id),
-        description: [m.id, m.id === savedNow ? (setting.source === 'instance' ? "the server's default" : 'saved') : '', m.id === windowNow ? 'this window' : '']
-          .filter(Boolean)
-          .join(' · '),
-        id: m.id,
-      }));
-    items.push({ label: "Use the server's default", description: 'forget my saved choice and the one of this window', id: null });
-    const title = kind === 'autocomplete' ? 'LLeMbas: autocomplete model' : 'LLeMbas: main model (chat, rewrite)';
-    const picked = await vscode.window.showQuickPick(items, { title, placeHolder: 'Any model your server offers', matchOnDescription: true });
-    if (!picked) return undefined;
+    modelsRead.loading = false;
+    postModels();
+    showStatus();
+  }
+  // The list is read again by the chat when a session opens: the view follows.
+  let modelsSeen = null;
+  chat.on('state', () => {
+    if (chat.models === modelsSeen) return;
+    modelsSeen = chat.models;
+    if (chat.models.length) modelsRead.loaded = true;
+    postModels();
+  });
+
+  /**
+   * Choose the autocomplete or the main model: saved in the account (`keep: 'account'`), or for
+   * this window only. `id` `null`: the server's own again, and this window's choice forgotten.
+   * Only a model the server listed for that use is taken, whatever the page sends.
+   */
+  async function chooseModel(kind, id, keep) {
     const key = kind === 'autocomplete' ? 'autocomplete_model' : 'main_model';
-    if (picked.id === null) {
-      windowModel[kind] = undefined;
-      await chat.editorSettings({ [key]: null });
-    } else {
-      const where = await vscode.window.showQuickPick(
-        [
-          { label: 'Save it', description: 'kept in your account: every editor you sign in from uses it', save: true },
-          { label: 'Only this window', description: 'a quick switch, saved nowhere', save: false },
-        ],
-        { title: `${title}: ${picked.label}` },
-      );
-      if (!where) return undefined;
-      if (where.save) {
-        await chat.editorSettings({ [key]: picked.id });
+    if (id !== null && !chat.models.some((m) => m.id === id && (!Array.isArray(m.for) || m.for.includes(kind)))) {
+      modelsRead.error = `${id} is not a model your server offers for ${kind === 'autocomplete' ? 'autocomplete' : 'chat'}.`;
+      return postModels();
+    }
+    modelsRead.error = '';
+    try {
+      if (id === null) {
+        windowModel[kind] = undefined;
+        await chat.editorSettings({ [key]: null });
+      } else if (keep === 'account') {
+        await chat.editorSettings({ [key]: id });
         windowModel[kind] = undefined;
       } else {
-        windowModel[kind] = picked.id;
-        if (kind === 'main' && chat.session && !chat.busy) await chat.setModel(picked.id);
+        windowModel[kind] = id;
+        if (kind === 'main' && chat.session && !chat.busy) await chat.setModel(id);
       }
-    }
-    if (kind === 'autocomplete') completer.unblock();
-    showStatus();
-    return undefined;
-  }
-
-  async function modelSettings() {
-    let data;
-    try {
-      data = await chat.loadModels();
     } catch (e) {
-      return vscode.window.showErrorMessage(say(e));
+      modelsRead.error = chat.words(e);
     }
-    const name = (kind) => {
-      const s = kind === 'autocomplete' ? data.autocomplete : data.main;
-      if (windowModel[kind]) return `${windowModel[kind]} (this window only)`;
-      if (!s || !s.model) return 'not chosen';
-      return s.model + (s.source === 'instance' ? " (the server's default)" : '');
-    };
-    const picked = await vscode.window.showQuickPick(
-      [
-        { label: 'Autocomplete model', description: name('autocomplete'), kind: 'autocomplete' },
-        { label: 'Main model', description: name('main'), detail: 'chat and rewriting a selection', kind: 'main' },
-      ],
-      { title: 'LLeMbas: models' },
-    );
-    return picked ? pickModel(picked.kind) : undefined;
-  }
-
-  async function chooseSessionModel() {
-    const data = await chat.loadModels();
-    const picked = await vscode.window.showQuickPick(
-      data.models.map((m) => ({ label: String(m.name || m.id), description: m.id + (m.id === chat.model ? ' · now' : ''), id: m.id })),
-      { title: "LLeMbas: this session's model" },
-    );
-    return picked ? chat.setModel(picked.id) : undefined;
-  }
-
-  async function chooseMode() {
-    if (!(await chat.ensureSession())) return undefined;
-    const picked = await vscode.window.showQuickPick(
-      chat.modes.map((m) => ({ label: String(m.name || m.id), description: m.id === chat.mode ? 'now' : '', id: m.id })),
-      { title: 'LLeMbas: mode' },
-    );
-    return picked ? chat.setMode(picked.id) : undefined;
+    if (kind === 'autocomplete') {
+      autocompleteProblem = null;
+      completer.unblock();
+    }
+    showStatus();
+    return postModels();
   }
 
   // ---- commands ----
 
   const command = (name, fn) => context.subscriptions.push(vscode.commands.registerCommand(name, (...args) => guard(Promise.resolve().then(() => fn(...args)))));
-  command('llembas.open', () => view.reveal(true));
+  // A command opens the panel where it belongs. One that is about the conversation in progress
+  // opens its view beside the conversation; one that is about how LLeMbas is set up opens the view whole.
+  command('llembas.open', () => view.show('chat', { focus: 'prompt' }));
   command('llembas.newSession', actions.newSession);
-  command('llembas.resumeSession', resumeSession);
+  command('llembas.resumeSession', () => view.show('sessions', { beside: true, focus: 'sessions-filter' }));
   command('llembas.compact', compactSession);
   command('llembas.stop', () => chat.stop());
   command('llembas.restart', () => chat.stopAgent());
@@ -1481,11 +1620,13 @@ function activate(context) {
   command('llembas.toggleAutocomplete', toggleAutocomplete);
   command('llembas.openFile', openIndexedFile);
   command('llembas.addFile', addFileToChat);
-  command('llembas.chooseMode', chooseMode);
-  command('llembas.chooseModel', chooseSessionModel);
-  command('llembas.modelSettings', modelSettings);
-  command('llembas.chooseAutocompleteModel', () => pickModel('autocomplete'));
-  command('llembas.chooseMainModel', () => pickModel('main'));
+  command('llembas.chooseMode', () => view.show('chat', { focus: 'mode' }));
+  command('llembas.chooseModel', () => view.show('models', { beside: true, focus: 'm-session' }));
+  command('llembas.modelSettings', () => view.show('models', { focus: 'm-main' }));
+  command('llembas.chooseAutocompleteModel', () => view.show('models', { focus: 'm-autocomplete' }));
+  command('llembas.chooseMainModel', () => view.show('models', { focus: 'm-main' }));
+  command('llembas.settings', () => view.show('settings', {}));
+  command('llembas.status', () => view.show('status', {}));
   command('llembas.acceptChange', (uri, id) => {
     const doc = proposals.docFor(uri);
     const hunk = doc && proposals.hunkFor(doc, id);
@@ -1526,9 +1667,11 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((ev) => {
       // Another command for the agent: the running one is stopped, and the next request starts the new one.
       if (ev.affectsConfiguration('llembas.command')) chat.stopAgent();
-      if (ev.affectsConfiguration('llembas.complete') || ev.affectsConfiguration('llembas.chat.showThinking')) {
-        view.post({ type: 'settings', settings: uiSettings() });
+      // Changed anywhere — the editor's Settings, settings.json, another window: the panel shows it.
+      if (ev.affectsConfiguration('llembas')) {
+        postConfig();
         showStatus();
+        postStatus();
       }
     }),
     proposals.removed,

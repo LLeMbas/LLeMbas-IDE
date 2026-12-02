@@ -9,6 +9,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const crypto = require('node:crypto');
 const { make } = require('./stub_vscode');
+const page = require('../media/chat.js');
 const { FAKE, tempDir, until } = require('./helpers');
 
 const ROOT = path.join(__dirname, '..');
@@ -36,11 +37,14 @@ function host(t, env) {
   for (const key of Object.keys(require.cache)) if (key.startsWith(ROOT + path.sep) && !key.includes(`${path.sep}tests${path.sep}`)) delete require.cache[key];
   const extension = require('../extension.js');
   Module._load = load;
-  const context = { subscriptions: [], extensionUri: vscode.Uri.file(ROOT), extension: { packageJSON: { version: '0.0.0' } } };
+  const context = { subscriptions: [], extensionUri: vscode.Uri.file(ROOT), extension: { id: 'llembas.llembas', packageJSON: pkg } };
   extension.activate(context);
   t.after(() => {
     for (const s of context.subscriptions) s.dispose && s.dispose();
     extension.deactivate();
+    // On no path of any test was the editor itself made to ask: no Quick Pick, no input box, no
+    // progress notification, no message with a button. Everything is asked in the panel.
+    assert.deepEqual(vscode.__.asked, []);
   });
   const view = vscode.__.view();
   vscode.__.viewProviders.get('llembas.chat').provider.resolveWebviewView(view);
@@ -60,7 +64,25 @@ function host(t, env) {
   };
   const state = () => view.posted.filter((m) => m.type === 'state' || m.type === 'reset').pop().state;
   const idle = () => until(() => state().busy === false && items().length > 0);
-  return { vscode, view, dir, sent, run, items, state, idle, s: vscode.__ };
+  /** The newest message of a kind the page was sent. */
+  const last = (type) => view.posted.filter((m) => m.type === type).pop();
+  /** What waits above the composer: instructions to type, rewrites under way, changes to answer. */
+  const tasks = () => {
+    const m = view.posted.filter((x) => x.type === 'tasks' || x.type === 'reset').pop();
+    return (m && m.tasks) || [];
+  };
+  /** Type the instruction a command asked for in the panel. */
+  const instruct = async (text) => {
+    await until(() => tasks().some((x) => x.kind === 'instruction'));
+    view.say({ type: 'instruction', id: tasks().find((x) => x.kind === 'instruction').id, text });
+  };
+  /** Run a command that asks for an instruction (rewrite, generate) and give it one. Resolves when the command is done. */
+  const rewrite = async (text, name) => {
+    const going = run(name || 'llembas.rewrite');
+    await instruct(text);
+    return going;
+  };
+  return { vscode, view, dir, sent, run, items, state, idle, last, tasks, instruct, rewrite, context, s: vscode.__ };
 }
 
 const flat = (ast) => JSON.stringify(ast);
@@ -75,21 +97,31 @@ test('activation registers the view, every command of the manifest, the provider
   assert.equal(s.lensProviders.length, 1);
   assert.ok(s.contentProviders.has('llembas-diff'));
   assert.equal(s.statusItems[0].text, '$(sparkle) LLeMbas');
-  assert.equal(s.statusItems[0].command, 'llembas.modelSettings');
+  assert.equal(s.statusItems[0].command, 'llembas.modelSettings', 'the status item opens the panel');
   assert.equal(view.webview.options.enableScripts, true);
   assert.equal(view.webview.options.enableCommandUris, false);
   assert.equal(view.webview.options.localResourceRoots.length, 2);
   assert.match(view.webview.html, /Content-Security-Policy" content="default-src 'none'; img-src https:\/\/file\.example; style-src https:\/\/file\.example; script-src 'nonce-[A-Za-z0-9_-]{20,}'/);
-  assert.deepEqual(view.posted[0], {
+  const first = view.posted[0];
+  assert.deepEqual({ ...first, config: undefined }, {
     type: 'reset',
     items: [],
     state: {
-      busy: false, connected: false, session: false, title: '', mode: null, modes: [], model: null, models: [],
+      busy: false, connected: false, session: false, title: '', mode: null, modes: [], model: null, effort: null, models: [],
       progress: '', usage: null, team: null, canSteer: false, canCompact: false, commands: [],
     },
-    settings: { auto: true, maxTokens: 0, length: 'auto', instructions: '', showThinking: false },
+    config: undefined,
+    tasks: [],
     attached: '',
   });
+  // Every contributed setting is told to the page with its value and the level it comes from.
+  assert.deepEqual(Object.keys(first.config.values).sort(), Object.keys(pkg.contributes.configuration.properties).map((k) => k.replace(/^llembas\./, '')).sort());
+  assert.deepEqual(first.config.values['complete.auto'], { value: true, from: 'default', user: false, workspace: false });
+  assert.deepEqual(first.config.values.command.from, 'user', 'the test set it');
+  assert.equal(first.config.workspace, true);
+  // The page holds every view: the tab strip, and a field for every setting.
+  for (const key of Object.keys(first.config.values)) assert.ok(view.webview.html.includes(`data-setting="${key}"`), key);
+  assert.equal((view.webview.html.match(/role="tab"/g) || []).length, 7);
 });
 
 test('a message typed in the view is answered, and the reply reaches the page as a tree, not as markup', async (t) => {
@@ -133,16 +165,20 @@ test('messages from the page are checked: a bad link is not opened, a wrong shap
   assert.equal(view.posted.filter((m) => m.type === 'item').length, 0, 'nothing was sent to the agent');
 });
 
-test('ask about a selection: the answer in the chat, the selection as editor context', async (t) => {
-  const { vscode, view, sent, items, idle, run, dir, s } = host(t);
+test('ask about a selection: the selection waits in the panel for the question typed there, and goes with it as editor context', async (t) => {
+  const { vscode, view, sent, items, idle, run, dir, s, last } = host(t);
   const file = path.join(dir, 'oven.py');
   vscode.__.open(file, 'import flour\n\ndef bake():\n    return crumbs\n\nprint(bake())\n', new vscode.Selection(2, 0, 4, 0), 'python');
   s.diagnostics.set(vscode.Uri.file(file).toString(), [
     { range: new vscode.Range(3, 11, 3, 17), severity: 0, message: "name 'crumbs' is not defined", source: 'lint' },
     { range: new vscode.Range(0, 0, 0, 12), severity: 1, message: 'unused import', source: 'lint' },
   ]);
-  s.inputs.push('META why does this fail?');
+  // No input box: the selection is attached, the conversation comes forward, the composer takes the keyboard.
   await run('llembas.ask');
+  assert.deepEqual(last('attached'), { type: 'attached', label: 'oven.py:3-4' });
+  assert.deepEqual(last('show'), { type: 'show', view: 'chat', beside: false, focus: 'prompt' });
+  assert.ok(s.executed.some((e) => e[0] === 'llembas.chat.focus'), 'the panel is brought forward');
+  view.say({ type: 'send', text: 'META why does this fail?' });
   await until(() => items().some((i) => i.kind === 'agent'));
   await idle();
   const prompt = sent().find((m) => m.method === 'session/prompt');
@@ -154,17 +190,12 @@ test('ask about a selection: the answer in the chat, the selection as editor con
     diagnostics: [{ message: "name 'crumbs' is not defined", line: 4, severity: 'error', source: 'lint' }],
   });
   assert.equal(items()[0].label, 'oven.py:3-4');
-  assert.ok(s.executed.some((e) => e[0] === 'llembas.chat.focus'), 'the chat is brought forward');
+  assert.deepEqual(last('attached'), { type: 'attached', label: '' }, 'sent once');
 
-  // Without a question the selection waits for the next message typed.
-  s.inputs.push('');
+  // Put away in the panel: the next message goes without it.
   await run('llembas.ask');
-  assert.deepEqual(view.posted.filter((m) => m.type === 'attached').pop(), { type: 'attached', label: 'oven.py:3-4' });
-  view.say({ type: 'send', text: 'and this?' });
-  await until(() => sent().filter((m) => m.method === 'session/prompt').length === 2);
-  assert.equal(sent().filter((m) => m.method === 'session/prompt')[1].params._meta.lembas.editor.selection.start, 3);
-  assert.deepEqual(view.posted.filter((m) => m.type === 'attached').pop(), { type: 'attached', label: '' });
-  await idle();
+  view.say({ type: 'detach' });
+  assert.deepEqual(last('attached'), { type: 'attached', label: '' });
 
   // Nothing selected: said, and nothing sent.
   vscode.window.activeTextEditor.selection = new vscode.Selection(1, 0, 1, 0);
@@ -173,12 +204,18 @@ test('ask about a selection: the answer in the chat, the selection as editor con
 });
 
 test('rewrite a selection: shown as changes to accept or reject, nothing written before', async (t) => {
-  const { vscode, sent, run, dir, s } = host(t);
+  const { vscode, view, sent, run, dir, s, tasks, last } = host(t);
   const before = ['top', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'bottom'].join('\n');
   const editor = vscode.__.open(path.join(dir, 'list.txt'), before, new vscode.Selection(1, 0, 10, 0));
   const doc = editor.document;
-  s.inputs.push('REPLACE A1\\na2\\na3\\na5\\na6\\nnew\\na7\\na8\\nA9\\ntail');
-  await run('llembas.rewrite');
+  // The instruction is asked for in the panel, above the composer; the keyboard goes back to the text after.
+  const going = run('llembas.rewrite');
+  await until(() => tasks().some((x) => x.kind === 'instruction'));
+  assert.deepEqual(tasks(), [{ id: 't1', kind: 'instruction', title: 'Rewrite list.txt:2-10', detail: '', placeholder: 'What should change?', action: 'Rewrite' }]);
+  assert.deepEqual(last('tasks').focus, 't1', 'its field takes the keyboard');
+  view.say({ type: 'instruction', id: 't1', text: 'REPLACE A1\\na2\\na3\\na5\\na6\\nnew\\na7\\na8\\nA9\\ntail' });
+  await going;
+  assert.ok(s.executed.some((e) => e[0] === 'workbench.action.focusActiveEditorGroup'));
 
   const asked = sent().find((m) => m.method === '_lembas/edit');
   assert.equal(asked.params.text, 'a1\na2\na3\na4\na5\na6\na7\na8\na9', 'whole lines, and not the line the selection only ends in front of');
@@ -186,10 +223,11 @@ test('rewrite a selection: shown as changes to accept or reject, nothing written
   assert.equal(asked.params.after, 'bottom');
   assert.equal(asked.params.path, path.join(dir, 'list.txt'));
   assert.equal(asked.params.id, 'e1');
-  assert.ok(s.executed.some((e) => e[0] === 'progress'), 'the pieces written so far are shown');
+  assert.ok(view.posted.some((m) => m.type === 'tasks' && m.tasks.some((x) => x.kind === 'working' && x.title === 'Rewriting list.txt:2-10…')), 'that it is being written is shown in the panel, with a way to stop it');
 
   assert.equal(doc.text, before, 'nothing is written before it is accepted');
-  assert.match(s.messages.pop().text, /proposes 4 changes\. Nothing is written until you accept\./);
+  assert.deepEqual(tasks().map((x) => [x.kind, x.title, x.detail]), [['proposal', '4 changes proposed in list.txt', 'Nothing is written until you accept. Each change can be answered in the file too.']]);
+  assert.deepEqual(s.messages, [], 'no notification');
   const lenses = s.lensProviders[0].provideCodeLenses(doc);
   assert.deepEqual(lenses.map((l) => `${l.range.start.line}:${l.command.title}`), [
     '1:Accept', '1:Reject', '1:Accept all 4', '1:Reject all', '1:Show as a diff', '4:Accept', '4:Reject', '7:Accept', '7:Reject', '9:Accept', '9:Reject',
@@ -206,15 +244,16 @@ test('rewrite a selection: shown as changes to accept or reject, nothing written
   assert.equal(proposed(), ['top', 'A1', 'a2', 'a3', 'a5', 'a6', 'new', 'a7', 'a8', 'A9', 'tail', 'bottom'].join('\n'));
 
   // A second rewrite waits until this one is settled.
-  s.inputs.push('anything');
   await run('llembas.rewrite');
   assert.match(s.messages.pop().text, /accept or reject the changes shown in this file first/);
+  assert.ok(!tasks().some((x) => x.kind === 'instruction'), 'refused before anything was asked');
 
   // Accept the second change (a4 taken away) through its code lens.
   const second = lenses.find((l) => l.range.start.line === 4 && l.command.title === 'Accept').command;
   await run(second.command, ...second.arguments);
   assert.equal(doc.text, ['top', 'a1', 'a2', 'a3', 'a5', 'a6', 'a7', 'a8', 'a9', 'bottom'].join('\n'));
   assert.deepEqual(s.lensProviders[0].provideCodeLenses(doc).filter((l) => l.command.title === 'Accept').map((l) => l.range.start.line), [1, 6, 8]);
+  assert.equal(tasks()[0].title, '3 changes proposed in list.txt', 'the panel counts what is left');
 
   // Reject the first (A1) at the cursor, by the command without arguments.
   editor.selection = new vscode.Selection(1, 0, 1, 0);
@@ -232,14 +271,14 @@ test('rewrite a selection: shown as changes to accept or reject, nothing written
   assert.deepEqual(s.lensProviders[0].provideCodeLenses(doc), []);
   assert.deepEqual([...editor.decorations.values()].map((d) => d.length), [0, 0]);
   assert.ok(!s.tabs.some((tab) => tab.input.modified), 'the diff view is closed with the last change');
+  assert.deepEqual(tasks(), [], 'and nothing waits in the panel');
 });
 
 test('rewrite: a change typed over is dropped rather than applied to the wrong text; reject all leaves the file alone', async (t) => {
-  const { vscode, run, dir, s } = host(t);
+  const { vscode, run, dir, s, rewrite } = host(t);
   const editor = vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo\nthree', new vscode.Selection(0, 0, 2, 5));
   const doc = editor.document;
-  s.inputs.push('REPLACE ONE\\ntwo\\nTHREE');
-  await run('llembas.rewrite');
+  await rewrite('REPLACE ONE\\ntwo\\nTHREE');
   assert.equal(s.lensProviders[0].provideCodeLenses(doc).filter((l) => l.command.title === 'Accept').length, 2);
   // The person edits line 3 behind the extension's back (no change event reaches it).
   doc.text = 'one\ntwo\nthree!';
@@ -247,30 +286,66 @@ test('rewrite: a change typed over is dropped rather than applied to the wrong t
   assert.equal(doc.text, 'ONE\ntwo\nthree!');
   assert.match(s.messages.pop().text, /the text changed where a change was proposed; it was dropped/);
 
-  s.inputs.push('REPLACE x');
   editor.selection = new vscode.Selection(0, 0, 2, 6);
-  await run('llembas.rewrite');
+  await rewrite('REPLACE x');
   await run('llembas.rejectAllChanges');
   assert.equal(doc.text, 'ONE\ntwo\nthree!');
   assert.deepEqual(s.lensProviders[0].provideCodeLenses(doc), []);
 });
 
-test('rewrite: the answer to the proposal\'s own message accepts all; a file that changed meanwhile shows nothing', async (t) => {
-  const { vscode, run, dir, s } = host(t);
+test('rewrite: answered in the panel all at once; stopped in the panel while it is written; an instruction put away asks nothing', async (t) => {
+  const { vscode, view, sent, run, dir, s, tasks, rewrite, instruct } = host(t);
   const editor = vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo', new vscode.Selection(0, 0, 1, 3));
-  s.inputs.push('shout');
-  s.answers.push('Accept all');
-  await run('llembas.rewrite');
-  assert.equal(editor.document.text, 'ONE\nTWO');
+  await rewrite('shout');
+  const card = tasks().find((x) => x.kind === 'proposal');
+  assert.equal(card.title, '1 change proposed in a.txt');
+  assert.equal(editor.document.text, 'one\ntwo');
+  view.say({ type: 'proposal', id: card.id, answer: 'show' });
+  await until(() => s.executed.filter((e) => e[0] === 'vscode.diff').length === 2);
+  view.say({ type: 'proposal', id: card.id, answer: 'accept' });
+  await until(() => editor.document.text === 'ONE\nTWO');
+  await until(() => tasks().length === 0);
+  view.say({ type: 'proposal', id: card.id, answer: 'reject' }); // answered already: nothing
+  view.say({ type: 'proposal', id: 'nope', answer: 'accept' });
 
-  s.inputs.push('SLOWE shout');
+  // Reject all, in the panel.
+  editor.selection = new vscode.Selection(0, 0, 1, 3);
+  await rewrite('REPLACE x');
+  view.say({ type: 'proposal', id: tasks().find((x) => x.kind === 'proposal').id, answer: 'reject' });
+  await until(() => tasks().length === 0);
+  assert.equal(editor.document.text, 'ONE\nTWO');
+  assert.deepEqual(s.lensProviders[0].provideCodeLenses(editor.document), []);
+
+  // Stopped while it is being written: the panel's Cancel, and nothing is proposed.
   const going = run('llembas.rewrite');
-  await until(() => typeof s.cancelProgress === 'function');
+  await instruct('SLOWE shout');
+  await until(() => tasks().some((x) => x.kind === 'working'));
+  await until(() => sent().some((m) => m.method === '_lembas/edit' && /SLOWE/.test(m.params.instruction)));
   await new Promise((r) => setTimeout(r, 100));
-  s.cancelProgress();
+  view.say({ type: 'cancelTask', id: tasks().find((x) => x.kind === 'working').id });
   await going;
+  assert.ok(sent().some((m) => m.method === '_lembas/edit/cancel'));
   assert.equal(editor.document.text, 'ONE\nTWO', 'a cancelled rewrite proposes nothing');
   assert.deepEqual(s.lensProviders[0].provideCodeLenses(editor.document), []);
+  assert.deepEqual(tasks(), []);
+
+  // The instruction put away (Cancel, or Esc in its field): nothing is sent, and the file is free again.
+  const edits = sent().filter((m) => m.method === '_lembas/edit').length;
+  const put = run('llembas.rewrite');
+  await until(() => tasks().some((x) => x.kind === 'instruction'));
+  view.say({ type: 'cancelTask', id: tasks()[0].id });
+  await put;
+  assert.equal(sent().filter((m) => m.method === '_lembas/edit').length, edits);
+  assert.deepEqual(tasks(), []);
+  // Generate at the cursor asks the same way.
+  editor.selection = new vscode.Selection(1, 0, 1, 0);
+  const gen = run('llembas.generate');
+  await until(() => tasks().some((x) => x.kind === 'instruction'));
+  assert.deepEqual([tasks()[0].title, tasks()[0].action], ['Generate code at a.txt:2', 'Generate']);
+  view.say({ type: 'instruction', id: tasks()[0].id, text: 'shout' });
+  await gen;
+  assert.equal(sent().filter((m) => m.method === '_lembas/edit').pop().params.instruction, 'At this line, shout');
+  await run('llembas.rejectAllChanges');
 });
 
 test('autocomplete: as you type and by hand, as an inline completion at the cursor', async (t) => {
@@ -311,30 +386,40 @@ test('autocomplete: as you type and by hand, as an inline completion at the curs
   assert.ok(s.executed.some((e) => e[0] === 'editor.action.inlineSuggest.trigger'));
 });
 
-test('autocomplete without a model: said once with a button, quiet until one is chosen; the quick switch is not saved', async (t) => {
-  const { vscode, sent, dir, s } = host(t, { FAKE_AGENT_AUTOCOMPLETE: 'none' });
+test('autocomplete without a model: said once, the status item marks it and opens the panel; the model is chosen there, and a quick switch is not saved', async (t) => {
+  const { vscode, view, sent, dir, s, last, run } = host(t, { FAKE_AGENT_AUTOCOMPLETE: 'none' });
   s.config['llembas.complete.debounce'] = 5;
   const editor = vscode.__.open(path.join(dir, 'a.py'), 'x = 1\ny = ', new vscode.Selection(1, 4, 1, 4), 'python');
   const provider = s.inlineProviders[0];
   const ask = () => provider.provideInlineCompletionItems(editor.document, new vscode.Position(1, 4), { triggerKind: 1 }, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
 
-  // The person presses the button, picks Model B, for this window only.
-  s.answers.push('Choose a model');
-  s.picks.push((items) => {
-    assert.deepEqual(items.map((i) => i.label), ['Model A', 'Model B', "Use the server's default"], 'only models allowed for autocomplete');
-    return items[1];
-  });
-  s.picks.push((items) => items.find((i) => i.label === 'Only this window'));
   assert.equal(await ask(), undefined);
-  assert.deepEqual(s.messages[0], { level: 'info', text: 'LLeMbas: no suggestions: No autocomplete model is chosen. Choose one in your settings on the server.', buttons: ['Choose a model'] });
+  assert.deepEqual(s.messages, [{ level: 'info', text: 'LLeMbas: no suggestions: No autocomplete model is chosen. Choose one in your settings on the server. Choose one in the LLeMbas panel, under Models.' }]);
+  assert.equal(s.statusItems[0].text, '$(warning) LLeMbas');
+  assert.equal(s.statusItems[0].command, 'llembas.chooseAutocompleteModel');
+  // The status item's press: the Models view, whole, with the autocomplete list ready.
+  await run(s.statusItems[0].command);
+  assert.deepEqual(last('show'), { type: 'show', view: 'models', beside: false, focus: 'm-autocomplete' });
+  view.say({ type: 'load', what: 'models' });
+  await until(() => last('models') && last('models').models.loaded && !last('models').models.loading);
+  const choice = page.modelChoices(last('models').models, 'autocomplete', {});
+  assert.deepEqual(choice.options.map((o) => o.label), ["The server's default", 'Model A (example/model-a)', 'Model B (example/model-b)'], 'only models allowed for autocomplete');
+  assert.equal(choice.words, 'Now: none is chosen.');
+  // Model B, for this window only.
+  view.say({ type: 'chooseModel', kind: 'autocomplete', id: 'example/model-b', keep: 'window' });
   await until(() => s.statusItems[0].text === '$(sparkle) LLeMbas: model-b');
   assert.match(s.statusItems[0].tooltip, /example\/model-b \(this window only\)/);
+  assert.equal(page.modelChoices(last('models').models, 'autocomplete', {}).words, 'Now: example/model-b, in this window only (saved nowhere).');
   assert.equal(s.messages.length, 1);
 
   const got = await ask();
   assert.equal(got[0].insertText, '<=|example/model-b>');
   assert.equal(sent().filter((m) => m.method === '_lembas/complete').pop().params.model, 'example/model-b');
   assert.ok(!sent().some((m) => m.method === '_lembas/editor/settings'), 'a quick switch is saved nowhere');
+  // The Status view keeps what went wrong.
+  view.say({ type: 'load', what: 'status' });
+  await until(() => last('status'));
+  assert.match(last('status').status.problems[0], /^No suggestions: No autocomplete model is chosen\./);
 });
 
 test('autocomplete without a model: asked again and again while typing, the server is asked once', async (t) => {
@@ -347,44 +432,56 @@ test('autocomplete without a model: asked again and again while typing, the serv
   assert.equal(s.messages.length, 1);
 });
 
-test('the two model settings: read, and saved in the account through the agent', async (t) => {
-  const { sent, run, s } = host(t);
-  s.picks.push((items) => {
-    assert.deepEqual(items.map((i) => [i.label, i.description]), [['Autocomplete model', 'example/model-a'], ['Main model', 'not chosen']]);
-    return items[1];
-  });
-  s.picks.push((items) => {
-    assert.deepEqual(items.map((i) => i.label), ['Model A', 'Model B', 'Model C', "Use the server's default"]);
-    return items[2];
-  });
-  s.picks.push((items) => items.find((i) => i.label === 'Save it'));
+test('the two model settings: read into the Models view, and saved in the account through the agent; only a model the server listed is taken', async (t) => {
+  const { view, sent, run, s, last } = host(t);
   await run('llembas.modelSettings');
-  assert.deepEqual(sent().filter((m) => m.method === '_lembas/editor/settings').pop().params, { set: { main_model: 'example/model-c' } });
+  assert.deepEqual(last('show'), { type: 'show', view: 'models', beside: false, focus: 'm-main' });
+  view.say({ type: 'load', what: 'models' });
+  await until(() => last('models') && last('models').models.loaded && !last('models').models.loading);
+  const models = () => last('models').models;
+  assert.deepEqual(page.modelChoices(models(), 'main', {}).options.map((o) => o.label), ["The server's default", 'Model A (example/model-a)', 'Model B (example/model-b)', 'Model C (example/model-c)']);
+  assert.equal(page.modelChoices(models(), 'main', {}).words, 'Now: none is chosen.');
+  assert.equal(page.modelChoices(models(), 'autocomplete', {}).words, 'Now: example/model-a, saved in your account.');
+  const saved = () => sent().filter((m) => m.method === '_lembas/editor/settings');
 
-  s.picks.push((items) => items.find((i) => i.label === 'Model B'));
-  s.picks.push((items) => items.find((i) => i.label === 'Save it'));
-  await run('llembas.chooseAutocompleteModel');
-  assert.deepEqual(sent().filter((m) => m.method === '_lembas/editor/settings').pop().params, { set: { autocomplete_model: 'example/model-b' } });
-  assert.equal(s.statusItems[0].text, '$(sparkle) LLeMbas: model-b');
+  view.say({ type: 'chooseModel', kind: 'main', id: 'example/model-c', keep: 'account' });
+  await until(() => saved().length === 1);
+  assert.deepEqual(saved().pop().params, { set: { main_model: 'example/model-c' } });
+  await until(() => page.modelChoices(models(), 'main', {}).value === 'example/model-c');
 
-  s.picks.push((items) => items[items.length - 1]);
-  await run('llembas.chooseAutocompleteModel');
-  assert.deepEqual(sent().filter((m) => m.method === '_lembas/editor/settings').pop().params, { set: { autocomplete_model: null } });
+  view.say({ type: 'chooseModel', kind: 'autocomplete', id: 'example/model-b', keep: 'account' });
+  await until(() => saved().length === 2);
+  assert.deepEqual(saved().pop().params, { set: { autocomplete_model: 'example/model-b' } });
+  await until(() => s.statusItems[0].text === '$(sparkle) LLeMbas: model-b');
+
+  view.say({ type: 'chooseModel', kind: 'autocomplete', id: null, keep: 'account' });
+  await until(() => saved().length === 3);
+  assert.deepEqual(saved().pop().params, { set: { autocomplete_model: null } });
+
+  // Not a model of the server, a model not allowed for autocomplete, a message of the wrong shape: nothing is sent.
+  view.say({ type: 'chooseModel', kind: 'main', id: 'made/up', keep: 'account' });
+  await until(() => /made\/up is not a model your server offers for chat/.test(models().error));
+  view.say({ type: 'chooseModel', kind: 'autocomplete', id: 'example/model-c', keep: 'window' });
+  await until(() => /example\/model-c is not a model your server offers for autocomplete/.test(models().error));
+  for (const bad of [{ kind: 'session' }, { kind: 'main', id: 7, keep: 'account' }, { kind: 'main', id: 'example/model-a', keep: 'everywhere' }, { kind: 'main', id: '', keep: 'account' }]) view.say({ type: 'chooseModel', ...bad });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(saved().length, 3);
+  assert.equal(models().window.autocomplete, '', 'and nothing was switched for the window');
 });
 
 test("the window's main model starts sessions and rewrites, and is saved nowhere", async (t) => {
-  const { vscode, view, sent, run, items, idle, dir, s } = host(t);
-  s.picks.push((items_) => items_.find((i) => i.label === 'Model C'));
-  s.picks.push((items_) => items_.find((i) => i.label === 'Only this window'));
-  await run('llembas.chooseMainModel');
+  const { vscode, view, sent, items, idle, dir, last, rewrite } = host(t);
+  view.say({ type: 'load', what: 'models' });
+  await until(() => last('models') && last('models').models.loaded && !last('models').models.loading);
+  view.say({ type: 'chooseModel', kind: 'main', id: 'example/model-c', keep: 'window' });
+  await until(() => last('models').models.window.main === 'example/model-c');
   assert.ok(!sent().some((m) => m.method === '_lembas/editor/settings'));
   view.say({ type: 'send', text: 'hello' });
   await until(() => items().some((i) => i.kind === 'agent'));
   await idle();
   assert.equal(sent().find((m) => m.method === 'session/new').params._meta.model, 'example/model-c');
   vscode.__.open(path.join(dir, 'a.txt'), 'one', new vscode.Selection(0, 0, 0, 3));
-  s.inputs.push('shout');
-  await run('llembas.rewrite');
+  await rewrite('shout');
   const edit = sent().find((m) => m.method === '_lembas/edit');
   assert.equal(edit.params.model, 'example/model-c');
   assert.equal(edit.params.sessionId, 'ses_test');
@@ -596,22 +693,20 @@ test('the agent\'s write keeps a document\'s own line breaks, and saves a docume
 });
 
 test('two rewrites of one file do not overwrite each other; another file is not held up', async (t) => {
-  const { vscode, run, sent, dir, s } = host(t);
+  const { vscode, run, sent, dir, s, tasks, rewrite } = host(t);
   const a = vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo', new vscode.Selection(0, 0, 1, 3));
-  s.inputs.push('SLOWE shout', 'shout again', 'shout');
-  const first = run('llembas.rewrite');
+  const first = rewrite('SLOWE shout');
   await until(() => sent().some((m) => m.method === '_lembas/edit'));
   await run('llembas.rewrite'); // the same file, while the first is being written
   assert.match(s.messages.pop().text, /a rewrite of this file is still being written/);
-  assert.equal(s.inputs.length, 2, 'refused before anything was asked');
+  assert.ok(!tasks().some((x) => x.kind === 'instruction'), 'refused before anything was asked');
   assert.equal(sent().filter((m) => m.method === '_lembas/edit').length, 1);
-  s.inputs.shift();
   // Another file meanwhile: proposed and accepted while the first still waits.
   const b = vscode.__.open(path.join(dir, 'b.txt'), 'three', new vscode.Selection(0, 0, 0, 5));
-  await run('llembas.rewrite');
+  await rewrite('shout');
   assert.equal(s.lensProviders[0].provideCodeLenses(b.document).filter((l) => l.command.title === 'Accept').length, 1);
+  assert.deepEqual(tasks().map((x) => x.kind).sort(), ['proposal', 'working'], 'both are in the panel: one being written, one to answer');
   // The other file's change is accepted while the first rewrite is still out.
-  s.cancelProgress = undefined;
   vscode.window.activeTextEditor = b;
   await run('llembas.acceptAllChanges');
   assert.equal(b.document.text, 'THREE');
@@ -620,16 +715,15 @@ test('two rewrites of one file do not overwrite each other; another file is not 
   vscode.__.commands.get('llembas.restart')();
   await first;
   assert.deepEqual(s.lensProviders[0].provideCodeLenses(a.document), []);
+  assert.deepEqual(tasks(), []);
 });
 
 test('typing in one file while a change is applied to another is still seen (no one flag for all documents)', async (t) => {
-  const { vscode, run, dir, s } = host(t);
+  const { vscode, run, dir, s, rewrite } = host(t);
   const a = vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo\nthree', new vscode.Selection(0, 0, 2, 5));
-  s.inputs.push('REPLACE ONE\\ntwo\\nTHREE');
-  await run('llembas.rewrite');
+  await rewrite('REPLACE ONE\\ntwo\\nTHREE');
   const b = vscode.__.open(path.join(dir, 'b.txt'), 'four', new vscode.Selection(0, 0, 0, 4));
-  s.inputs.push('shout');
-  await run('llembas.rewrite');
+  await rewrite('shout');
   const lines = () => s.lensProviders[0].provideCodeLenses(a.document).filter((l) => l.command.title === 'Accept').map((l) => l.range.start.line);
   assert.deepEqual(lines(), [0, 2]);
   // While the editor applies b's change, a line is typed at the top of a.
@@ -689,7 +783,7 @@ test('a command that is not installed is said in the chat, and autocomplete stay
 });
 
 test('full agentic features: question & plan cards, session resume, @file search, open file:line, and mid-run steer', async (t) => {
-  const { vscode, view, sent, run, items, state, idle, dir, s } = host(t);
+  const { vscode, view, sent, run, items, state, idle, dir, s, last } = host(t);
   fs.writeFileSync(path.join(dir, 'README.md'), 'line 1\nline 2\nline 3\n');
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'src', 'app.py'), '');
@@ -724,8 +818,18 @@ test('full agentic features: question & plan cards, session resume, @file search
   await until(() => s.executed.some((e) => e[0] === 'showTextDocument'));
 
   // 4. Session resume replays history (real CLI role-based historyTurns)
-  s.picks.push((list) => list.find((x) => x.id === 'ses_prev'));
+  //    The command opens the Sessions view beside the conversation; the view reads the list and resumes.
   await run('llembas.resumeSession');
+  assert.deepEqual(last('show'), { type: 'show', view: 'sessions', beside: true, focus: 'sessions-filter' });
+  view.say({ type: 'load', what: 'sessions' });
+  await until(() => last('sessions') && !last('sessions').sessions.loading && last('sessions').sessions.sessions.length === 1);
+  assert.deepEqual(last('sessions').sessions.sessions, [{ id: 'ses_prev', title: 'Earlier work', model: 'example/model-a', updated: 1700000100000 }]);
+  assert.equal(last('sessions').sessions.current, 'ses_test');
+  view.say({ type: 'resume', id: 'ses_never_listed' }); // only what the list showed is opened
+  view.say({ type: 'resume', id: 'ses_prev' });
+  await until(() => state().title === 'Earlier work');
+  await until(() => last('show').view === 'chat', 2000);
+  assert.equal(last('sessions').sessions.current, 'ses_prev');
   assert.equal(state().mode, 'edit');
   assert.equal(state().title, 'Earlier work');
   assert.ok(items().some((i) => i.kind === 'user' && i.text === 'earlier question'));
@@ -735,8 +839,11 @@ test('full agentic features: question & plan cards, session resume, @file search
   await run('llembas.compact');
   await until(() => items().some((i) => i.kind === 'note' && i.text.includes('Compacted 2 turns')));
 
-  view.say({ type: 'updateSettings', settings: { maxTokens: 512, length: 'block', instructions: 'Use strict types' } });
-  await until(() => s.config['llembas.complete.maxTokens'] === 512);
+  view.say({ type: 'setSetting', key: 'complete.maxTokens', value: 512, target: 'user' });
+  view.say({ type: 'setSetting', key: 'complete.length', value: 'block', target: 'user' });
+  view.say({ type: 'setSetting', key: 'complete.instructions', value: 'Use strict types', target: 'user' });
+  await until(() => s.config['llembas.complete.instructions'] === 'Use strict types');
+  assert.equal(s.config['llembas.complete.maxTokens'], 512);
   assert.equal(s.config['llembas.complete.length'], 'block');
   assert.equal(s.config['llembas.complete.instructions'], 'Use strict types');
 
@@ -766,66 +873,336 @@ test('full agentic features: question & plan cards, session resume, @file search
   await idle();
 });
 
-test('sign in and out from the editor: the code is shown, the page is opened, the open chat works at once; whose sign-in is replaced is asked', async (t) => {
+test('sign in and out in the Account view: the address, the code with a button for the approval page, the question whose sign-in is replaced, cancel, expiry', async (t) => {
   const stateDir = tempDir(t);
   const stateFile = path.join(stateDir, 'login.json');
   const lembasLog = path.join(stateDir, 'lembas.log');
-  const { view, run, items, idle, s } = host(t, { FAKE_LEMBAS_STATE: stateFile, FAKE_LEMBAS_LOG: lembasLog });
+  const { view, run, items, idle, s, last } = host(t, { FAKE_LEMBAS_STATE: stateFile, FAKE_LEMBAS_LOG: lembasLog });
   const lines = () => (fs.existsSync(lembasLog) ? fs.readFileSync(lembasLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const notes = () => items().filter((i) => i.kind === 'note').map((i) => i.text);
+  const account = () => (last('account') || { account: {} }).account;
+  const flow = () => account().flow || {};
+  const signedInTo = () => JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url;
 
-  // Not signed in: the chat says so, and offers to sign in.
+  // Not signed in: the chat says so, and its note opens the Account view (in the page; nothing is asked of the editor).
   view.say({ type: 'send', text: 'hello?' });
   await until(() => items().some((i) => i.kind === 'note' && i.action === 'signIn'));
   await idle();
   assert.match(notes()[0], /^The LLeMbas CLI is not signed in to a server\. Sign in with the command "LLeMbas: Sign In"/);
+  view.say({ type: 'load', what: 'account' });
+  await until(() => account().checked && !account().checking);
+  assert.equal(account().server, '');
 
-  // The note's own button: the address is asked for (nothing is predefined), the code shown, the page opened.
-  s.inputs.push('ai.example.org');
-  view.say({ type: 'signIn' });
-  await until(() => notes().some((n) => /^Signed in to https:\/\/ai\.example\.org \(3 models\)/.test(n)));
-  assert.ok(notes().some((n) => n === 'To sign in to Example, approve the code WAYB-READ at https://ai.example.org/device. The page is being opened in your browser.'), notes().join('\n'));
-  assert.deepEqual(s.external, ['https://ai.example.org/device?code=WAYB-READ']);
-  assert.ok(s.executed.some((e) => e[0] === 'progress' && /approve the code WAYB-READ/.test(e[1])));
+  // An address that is no address, or would be read as an option of the program: refused in words, nothing is run.
+  const before0 = lines().length;
+  for (const bad of ['--help', '-x', 'two words']) {
+    view.say({ type: 'signIn', address: bad });
+    await until(() => flow().stage === 'error');
+    assert.match(flow().message, /^Type your LLeMbas server's address/);
+    view.say({ type: 'accountDismiss' });
+    await until(() => !account().flow);
+  }
+  assert.equal(lines().length, before0);
+
+  // The address typed in the view (nothing is predefined): the code is shown there; the page is opened only when asked.
+  view.say({ type: 'signIn', address: 'ai.example.org' });
+  await until(() => flow().stage === 'code' || flow().stage === 'done');
+  const codes = view.posted.filter((m) => m.type === 'account' && m.account.flow && m.account.flow.stage === 'code');
+  assert.deepEqual(codes[0].account.flow, { stage: 'code', server: 'ai.example.org', where: 'Example', code: 'WAYB-READ', page: 'https://ai.example.org/device', canOpen: true, url: 'https://ai.example.org/device?code=WAYB-READ', minutes: 10 });
+  await until(() => flow().stage === 'done');
+  assert.deepEqual(s.external, [], 'no browser page was opened unasked');
+  assert.deepEqual(flow(), { stage: 'done', server: 'https://ai.example.org', models: 3 });
+  assert.equal(account().server, 'https://ai.example.org');
+  await until(() => notes().some((n) => n === 'Signed in to https://ai.example.org (3 models). The next message starts a session.'));
   assert.deepEqual(lines().filter((l) => l[0] === 'login').pop(), ['login', '--json', 'ai.example.org']);
+  view.say({ type: 'openApproval' }); // the code is gone: its button opens nothing any more
+  view.say({ type: 'accountDismiss' });
   view.say({ type: 'send', text: 'signed in now' });
   await until(() => items().some((i) => i.kind === 'agent'));
   await idle();
 
-  // Another server, with a private certificate authority: asked first, saying whose sign-in goes.
-  s.config['llembas.login.caFile'] = '/etc/ssl/private-ca.pem';
+  // A private certificate authority is a setting of the view; it is the machine's, never a folder's.
+  view.say({ type: 'setSetting', key: 'login.caFile', value: '/etc/ssl/private-ca.pem', target: 'workspace' });
+  await until(() => last('refused'));
+  assert.equal(last('refused').text, 'Certificate authority file: set for this computer only, never by a folder');
+  view.say({ type: 'setSetting', key: 'login.caFile', value: '/etc/ssl/private-ca.pem', target: 'user' });
+  await until(() => s.config['llembas.login.caFile'] === '/etc/ssl/private-ca.pem');
+
+  // Another server, by the command with an address: the Account view comes forward and asks first, saying whose sign-in goes.
   const before = lines().length;
-  await run('llembas.signIn', 'other.example.org'); // dismissed: nothing happens
-  const asked = s.messages.filter((m) => m.level === 'warning').pop();
-  assert.equal(asked.text, 'LLeMbas: this computer is signed in to https://ai.example.org. The LLeMbas CLI keeps one sign-in: the terminal and the linked service use it too. Signing in to other.example.org replaces it.');
-  assert.deepEqual(asked.buttons, ['Sign in to other.example.org']);
-  assert.deepEqual(lines().slice(before), [['login', '--json']], 'only the question whose sign-in there is');
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://ai.example.org');
-  s.answers.push('Sign in to other.example.org');
   await run('llembas.signIn', 'other.example.org');
+  assert.deepEqual(last('show'), { type: 'show', view: 'account', beside: false, focus: 'account-address', address: 'other.example.org' });
+  assert.deepEqual(flow(), { stage: 'confirm', server: 'other.example.org', replaces: 'https://ai.example.org' });
+  assert.deepEqual(lines().slice(before), [['login', '--json']], 'only the question whose sign-in there is');
+  view.say({ type: 'signInCancel' }); // "Keep": nothing happens
+  await until(() => !account().flow);
+  assert.equal(signedInTo(), 'https://ai.example.org');
+  view.say({ type: 'signInConfirm' }); // no question is open: nothing
+  await run('llembas.signIn', 'other.example.org');
+  view.say({ type: 'signInConfirm' });
+  await until(() => flow().stage === 'done');
   assert.deepEqual(lines().pop(), ['login', '--json', 'other.example.org', '--ca', '/etc/ssl/private-ca.pem']);
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://other.example.org');
-  s.config['llembas.login.caFile'] = '';
+  assert.equal(signedInTo(), 'https://other.example.org');
+  view.say({ type: 'resetSetting', key: 'login.caFile', target: 'user' });
+  await until(() => !('llembas.login.caFile' in s.config));
 
-  // A failure in the shared words; a wait that is cancelled.
-  s.answers.push('Sign in to unreachable.example.org');
-  await run('llembas.signIn', 'unreachable.example.org');
-  await until(() => notes().some((n) => /^Not signed in: The LLeMbas server cannot be reached: https:\/\/unreachable\.example\.org could not be reached/.test(n)));
-  s.answers.push('Sign in to slow.example.org');
-  const waiting = run('llembas.signIn', 'slow.example.org');
-  await until(() => notes().some((n) => /slow\.example\.org\/device/.test(n)));
-  s.cancelProgress();
-  await waiting;
-  await until(() => notes().includes('Signing in was cancelled.'));
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).base_url, 'https://other.example.org', 'the sign-in there was stays');
+  // A failure in the shared words.
+  view.say({ type: 'signIn', address: 'unreachable.example.org' });
+  await until(() => flow().stage === 'confirm');
+  view.say({ type: 'signInConfirm' });
+  await until(() => flow().stage === 'error');
+  assert.match(flow().message, /^Not signed in: The LLeMbas server cannot be reached: https:\/\/unreachable\.example\.org could not be reached/);
 
-  // Signing out: asked first, then the CLI's own line.
+  // A wait that is cancelled: the sign-in there was stays. The approval page is opened by its button.
+  view.say({ type: 'signIn', address: 'slow.example.org' });
+  await until(() => flow().stage === 'confirm');
+  view.say({ type: 'signInConfirm' });
+  await until(() => flow().stage === 'code');
+  assert.equal(account().busy, true);
+  view.say({ type: 'signIn', address: 'ai.example.org' }); // one sign-in at a time
+  view.say({ type: 'openApproval' });
+  await until(() => s.external.length === 1);
+  assert.deepEqual(s.external, ['https://slow.example.org/device?code=WAYB-READ']);
+  view.say({ type: 'signInCancel' });
+  await until(() => flow().stage === 'cancelled');
+  assert.equal(signedInTo(), 'https://other.example.org', 'the sign-in there was stays');
+
+  // A code that runs out: said, and nothing waits for ever.
+  view.say({ type: 'signIn', address: 'expires.example.org' });
+  await until(() => flow().stage === 'confirm');
+  view.say({ type: 'signInConfirm' });
+  await until(() => flow().stage === 'error');
+  assert.equal(flow().message, 'Not signed in: The LLeMbas server did not answer in time: the code ran out before it was approved — sign in again for a new one');
+
+  // Signing out: the view asks first, then the CLI's own line.
   await run('llembas.signOut');
-  assert.ok(fs.existsSync(stateFile), 'dismissed: still signed in');
-  s.answers.push('Sign out of https://other.example.org');
-  await run('llembas.signOut');
+  assert.equal(last('show').view, 'account');
+  assert.deepEqual(flow(), { stage: 'confirmOut', server: 'https://other.example.org' });
+  view.say({ type: 'accountDismiss' }); // "Stay signed in"
+  await until(() => !account().flow);
+  assert.ok(fs.existsSync(stateFile), 'still signed in');
+  view.say({ type: 'signOutConfirm' }); // no question is open: nothing
+  view.say({ type: 'signOut' });
+  await until(() => flow().stage === 'confirmOut');
+  view.say({ type: 'signOutConfirm' });
+  await until(() => flow().stage === 'out');
   assert.ok(!fs.existsSync(stateFile));
+  assert.equal(flow().message, 'Signed out of example; its connection is removed.');
+  assert.equal(account().server, '');
   await until(() => notes().includes('Signed out of example; its connection is removed.'));
   await run('llembas.signOut');
-  assert.equal(s.messages.pop().text, 'LLeMbas: this computer is not signed in to a server.');
+  assert.deepEqual(flow(), { stage: 'note', message: 'This computer is not signed in to a server.' });
+  assert.deepEqual(s.messages, [], 'nothing of this was a notification');
+});
+
+// What each command does now: the panel on the right view (and whether whole or beside the
+// conversation), or the editor's own work. A new command must be put in this table.
+const ROUTES = {
+  'llembas.open': { view: 'chat', beside: false, focus: 'prompt' },
+  'llembas.resumeSession': { view: 'sessions', beside: true, focus: 'sessions-filter' },
+  'llembas.openFile': { view: 'files', beside: true, focus: 'files-query' },
+  'llembas.addFile': { view: 'chat', beside: false, focus: false },
+  'llembas.chooseMode': { view: 'chat', beside: false, focus: 'mode' },
+  'llembas.chooseModel': { view: 'models', beside: true, focus: 'm-session' },
+  'llembas.modelSettings': { view: 'models', beside: false, focus: 'm-main' },
+  'llembas.chooseAutocompleteModel': { view: 'models', beside: false, focus: 'm-autocomplete' },
+  'llembas.chooseMainModel': { view: 'models', beside: false, focus: 'm-main' },
+  'llembas.settings': { view: 'settings', beside: false, focus: true },
+  'llembas.status': { view: 'status', beside: false, focus: true },
+  'llembas.signIn': { view: 'account', beside: false, focus: 'account-address' },
+  'llembas.signOut': { view: 'account', beside: false, focus: 'confirm' },
+  'llembas.ask': { view: 'chat', beside: false, focus: 'prompt' },
+  'llembas.explain': { view: 'chat', beside: false, focus: false },
+  'llembas.fixProblems': 'said', // no problems in the file: said beside the editor, nothing to open
+  'llembas.rewrite': { view: 'chat', beside: false, focus: false, task: 'instruction' },
+  'llembas.generate': { view: 'chat', beside: false, focus: false, task: 'instruction' },
+  // The editor's own, or an act with nothing to ask: no view is opened.
+  'llembas.newSession': 'act',
+  'llembas.compact': 'said',
+  'llembas.stop': 'act',
+  'llembas.restart': 'act',
+  'llembas.complete': 'act',
+  'llembas.toggleAutocomplete': 'said',
+  'llembas.acceptChange': 'act',
+  'llembas.rejectChange': 'act',
+  'llembas.acceptAllChanges': 'act',
+  'llembas.rejectAllChanges': 'act',
+  'llembas.showChanges': 'act',
+};
+
+test('every command opens the panel where it belongs, or does its work in the editor: none asks through the editor', async (t) => {
+  assert.deepEqual(Object.keys(ROUTES).sort(), pkg.contributes.commands.map((c) => c.command).sort(), 'every command of the manifest is routed on purpose');
+  for (const [name, route] of Object.entries(ROUTES)) {
+    await t.test(name, async (tt) => {
+      const stateDir = tempDir(tt);
+      const { vscode, view, run, dir, s, last, tasks } = host(tt, { FAKE_LEMBAS_STATE: path.join(stateDir, 'login.json') });
+      vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo', new vscode.Selection(0, 0, 1, 3));
+      const shows = () => view.posted.filter((m) => m.type === 'show').length;
+      const going = run(name);
+      if (typeof route === 'object' && route.task) {
+        await until(() => tasks().some((x) => x.kind === route.task));
+        view.say({ type: 'cancelTask', id: tasks()[0].id });
+      }
+      await going;
+      if (typeof route === 'object') {
+        const { task, ...show } = route;
+        assert.deepEqual(last('show'), { type: 'show', ...show });
+        assert.ok(s.executed.some((e) => e[0] === 'llembas.chat.focus'), 'the panel is brought forward');
+      } else {
+        assert.equal(shows(), 0, 'no view is opened');
+        if (route === 'said') assert.equal(s.messages.length, 1, 'said once, expecting no answer');
+      }
+      assert.deepEqual(s.asked, []);
+    });
+  }
+});
+
+test('a view asked for before the panel was ever opened is shown as soon as its page is there', async (t) => {
+  const { vscode, run, s } = host(t);
+  const provider = s.viewProviders.get('llembas.chat').provider;
+  const fresh = vscode.__.view();
+  provider.resolveWebviewView(fresh); // the panel is made anew: its page has not spoken yet
+  await run('llembas.settings');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(fresh.posted, [], 'nothing is sent to a page that is not there');
+  fresh.say({ type: 'ready' });
+  assert.deepEqual(fresh.posted.map((m) => m.type), ['reset', 'show']);
+  assert.deepEqual(fresh.posted[1], { type: 'show', view: 'settings', beside: false, focus: true });
+
+  // The same for an instruction an editor command asks for: it waits, and takes the keyboard when the page is there.
+  const again = vscode.__.view();
+  provider.resolveWebviewView(again);
+  vscode.__.open(path.join(tempDir(t), 'a.txt'), 'one', new vscode.Selection(0, 0, 0, 3));
+  const going = run('llembas.rewrite');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(again.posted, []);
+  again.say({ type: 'ready' });
+  assert.deepEqual(again.posted.map((m) => m.type), ['reset', 'show', 'tasks']);
+  assert.equal(again.posted[0].tasks[0].title, 'Rewrite a.txt:1');
+  assert.deepEqual([again.posted[1].view, again.posted[2].focus], ['chat', 't1']);
+  again.say({ type: 'cancelTask', id: 't1' });
+  await going;
+});
+
+test('settings in the panel: every contributed setting, written at the level chosen, shown where it comes from, reset there, and followed when changed elsewhere', async (t) => {
+  const { view, s, last, vscode } = host(t);
+  const values = () => last('config').config.values;
+  const set = (key, value, target) => view.say({ type: 'setSetting', key, value, target: target || 'user' });
+
+  // Each kind of value, at the User level.
+  set('chat.showThinking', true);
+  set('complete.debounce', 400);
+  set('complete.length', 'line');
+  set('chat.startMode', '  plan ');
+  await until(() => s.config['llembas.chat.startMode'] === 'plan');
+  assert.deepEqual([s.config['llembas.chat.showThinking'], s.config['llembas.complete.debounce'], s.config['llembas.complete.length']], [true, 400, 'line']);
+  assert.deepEqual(values()['complete.debounce'], { value: 400, from: 'user', user: true, workspace: false });
+
+  // The Workspace level, chosen for that setting: it is in force over the User value, and says so.
+  set('complete.debounce', 900, 'workspace');
+  await until(() => s.workspaceConfig['llembas.complete.debounce'] === 900);
+  assert.equal(s.config['llembas.complete.debounce'], 400, 'the User value stays');
+  assert.deepEqual(values()['complete.debounce'], { value: 900, from: 'workspace', user: true, workspace: true });
+  view.say({ type: 'resetSetting', key: 'complete.debounce', target: 'workspace' });
+  await until(() => !('llembas.complete.debounce' in s.workspaceConfig));
+  assert.deepEqual(values()['complete.debounce'], { value: 400, from: 'user', user: true, workspace: false });
+  view.say({ type: 'resetSetting', key: 'complete.debounce', target: 'user' });
+  await until(() => values()['complete.debounce'].from === 'default');
+  assert.equal(values()['complete.debounce'].value, 250);
+
+  // Writes that are refused: not a setting of the table, the wrong type, out of range, not a choice,
+  // a control character, a machine's setting for a folder, a level that does not exist. Nothing is written.
+  const refused = () => view.posted.filter((m) => m.type === 'refused').map((m) => m.text);
+  const kept = JSON.stringify([s.config, s.workspaceConfig]);
+  set('editor.fontSize', 30);
+  set('__proto__', 'x');
+  set('complete.auto', 'yes');
+  set('complete.debounce', 99999);
+  set('complete.debounce', -1);
+  set('complete.debounce', 1.5);
+  set('complete.maxTokens', '512');
+  set('complete.length', 'novel');
+  set('command', 'lembas\nrm -rf');
+  set('command', '/opt/lembas', 'workspace');
+  set('chat.startMode', 'auto', 'workspace');
+  set('chat.startMode', 'x'.repeat(201));
+  view.say({ type: 'setSetting', key: 'complete.auto', value: false, target: 'folder' });
+  view.say({ type: 'setSetting', key: 'complete.auto', value: { toString: 1 }, target: 'user' });
+  view.say({ type: 'setSetting', key: 'complete.auto', target: 'user' });
+  view.say({ type: 'resetSetting', key: 'nope', target: 'user' });
+  await until(() => refused().length === 13);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(refused(), [
+    'not a setting of LLeMbas: editor.fontSize',
+    'not a setting of LLeMbas: __proto__',
+    'Suggest as you type: on or off',
+    'Pause before asking (milliseconds): from 0 to 5000',
+    'Pause before asking (milliseconds): from 0 to 5000',
+    'Pause before asking (milliseconds): a whole number',
+    'Most tokens in a suggestion: a whole number',
+    'How much to suggest: one of auto, words, line, block, file',
+    'The LLeMbas CLI: no control characters',
+    'The LLeMbas CLI: set for this computer only, never by a folder',
+    'Mode a new session starts in: set for this computer only, never by a folder',
+    'Mode a new session starts in: at most 200 characters',
+    'not a setting of LLeMbas: nope',
+  ]);
+  assert.equal(JSON.stringify([s.config, s.workspaceConfig]), kept);
+
+  // A path typed in the panel is stored, never run: the program is started later as one argument list.
+  set('media.maxMegabytes', 8);
+  await until(() => s.config['llembas.media.maxMegabytes'] === 8);
+
+  // With no folder open there is no Workspace level to write to.
+  vscode.workspace.workspaceFolders = undefined;
+  set('complete.auto', false, 'workspace');
+  await until(() => refused().length === 14);
+  assert.equal(refused()[13], 'Open a folder to keep a setting for it.');
+  assert.equal(last('config').config.workspace, false);
+  vscode.workspace.workspaceFolders = [{ uri: vscode.Uri.file('/') }];
+
+  // Changed elsewhere (the editor's Settings, settings.json): the panel is told at once.
+  const told = view.posted.filter((m) => m.type === 'config').length;
+  s.config['llembas.rewrite.openDiff'] = false;
+  s.configured.fire({ affectsConfiguration: (section) => 'llembas.rewrite.openDiff'.startsWith(section) });
+  assert.equal(view.posted.filter((m) => m.type === 'config').length, told + 1);
+  assert.deepEqual(values()['rewrite.openDiff'], { value: false, from: 'user', user: true, workspace: false });
+
+  // The way out to the editor's own Settings page is there, and is only that.
+  view.say({ type: 'openSettingsUi' });
+  assert.deepEqual(s.executed.find((e) => e[0] === 'workbench.action.openSettings'), ['workbench.action.openSettings', '@ext:llembas.llembas']);
+
+  // "Toggle Autocomplete" changes the value where the one in force is kept.
+  s.workspaceConfig['llembas.complete.auto'] = true;
+  await s.commands.get('llembas.toggleAutocomplete')();
+  assert.equal(s.workspaceConfig['llembas.complete.auto'], false);
+  assert.ok(!('llembas.complete.auto' in s.config));
+});
+
+test('the Status view: the agent, the program and its version, what went wrong, what it last wrote, and a restart', async (t) => {
+  const { view, items, idle, last, s, dir } = host(t);
+  view.say({ type: 'load', what: 'status' });
+  await until(() => last('status'));
+  const status = () => last('status').status;
+  assert.deepEqual({ ...status(), resolved: undefined }, {
+    agent: 'stopped', cliVersion: '', harness: '', minCli: status().minCli, tooOld: '', minClient: '', clientTooOld: '', startError: '', lastExit: '', stderr: [],
+    session: false, busy: false, command: path.join(dir, 'lembas'), resolved: undefined, extension: '0.0.0', cwd: dir, problems: [], checked: false, server: '',
+  });
+  assert.match(status().minCli, /^\d+\.\d+\.\d+/);
+  view.say({ type: 'restartAgent' });
+  await until(() => status().agent === 'running');
+  assert.match(status().cliVersion, /^2\.0\.0/);
+  assert.equal(status().harness, '3.11.0');
+  // The agent dies in a turn: the chat says so with a way to the Status view, which has its last words.
+  view.say({ type: 'send', text: 'CRASH' });
+  await until(() => items().some((i) => i.kind === 'note' && i.action === 'status'));
+  await idle();
+  await until(() => status().agent === 'stopped' && status().lastExit !== '');
+  assert.match(status().lastExit, /^The agent stopped \(exit \d+\)/);
+  assert.ok(status().stderr.length > 0, 'what it wrote is kept after it is gone');
+  // A program that is not there: said in the view, in the shared words.
+  s.config['llembas.command'] = path.join(dir, 'no-such-lembas');
+  view.say({ type: 'restartAgent' });
+  await until(() => status().agent === 'failed');
+  assert.match(status().startError, /^The LLeMbas CLI was not found/);
 });

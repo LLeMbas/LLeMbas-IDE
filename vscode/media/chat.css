@@ -5,7 +5,8 @@ body {
   padding: 0;
   height: 100vh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr); /* the tab strip, then the one frame everything is in */
   color: var(--vscode-foreground);
   background: var(--vscode-sideBar-background);
   font-family: var(--vscode-font-family);
@@ -15,6 +16,369 @@ body {
 }
 .chrome { min-width: 0; }
 * { box-sizing: border-box; }
+
+/* ---- The tab strip --------------------------------------------------------------------- */
+/* Seven equal tracks that give way before the frame does: nothing here has a width of its own. */
+
+.tabs {
+  min-width: 0;
+  background: var(--vscode-sideBarSectionHeader-background, var(--vscode-sideBar-background));
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.tablist {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px 6px 0;
+}
+button.tab {
+  display: grid;
+  grid-auto-flow: column;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 2px;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+}
+button.tab:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground);
+}
+button.tab[aria-selected="true"] {
+  color: var(--vscode-foreground);
+  border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
+}
+/* The view that is open beside the conversation: marked, not selected. */
+button.tab.is-beside {
+  color: var(--vscode-foreground);
+  border-bottom-color: var(--vscode-descriptionForeground);
+  border-bottom-style: dashed;
+}
+.tab-icon { flex: none; }
+/* Something in the conversation waits for an answer while another view has the frame. */
+button.tab.needs-you {
+  color: var(--vscode-editorWarning-foreground);
+  border-bottom-color: var(--vscode-editorWarning-foreground);
+}
+/* Too narrow for words: the label stays the tab's name for a screen reader, and its tooltip. */
+.tab-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (min-width: 680px) {
+  .tab-label { position: static; width: auto; height: auto; margin: 0; clip: auto; text-overflow: ellipsis; font-size: 0.9em; }
+}
+
+/* ---- The frame: one view, or the conversation with one view beside it ------------------- */
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.view { min-width: 0; min-height: 0; }
+.chat-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--vscode-sideBar-background);
+}
+.pane:focus { outline: none; }
+.stage.split { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.stage.split .pane { border-top: 2px solid var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder)); }
+@media (min-width: 640px) {
+  .stage.split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .stage.split .pane {
+    border-top: 0;
+    border-left: 2px solid var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
+  }
+}
+.pane-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.pane-title {
+  margin: 0;
+  font-size: 0.95em;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pane-close { display: none; }
+.stage.split .pane-close { display: inline-block; }
+.pane-body {
+  min-width: 0;
+  padding: 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.pane-status {
+  margin: 0 0 8px;
+  min-height: 1.5em;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.pane-status.error { color: var(--vscode-errorForeground); }
+.pane-status:empty { display: none; }
+.pane-note {
+  margin: 8px 0;
+  font-size: 0.88em;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.pane-note:empty { display: none; }
+.pane-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.pane-tools input { grid-column: 1 / -1; margin: 0; }
+.pane-tools button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pane-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.pane-actions button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+h3.group {
+  margin: 12px 0 8px;
+  padding-bottom: 3px;
+  font-size: 0.82em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground);
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.pane-body > h3.group:first-child { margin-top: 0; }
+
+/* ---- Forms: every field is label, control, hint, level — on the form's own rows ---------- */
+/* The form is the grid; a field takes four of its rows and hands them on (subgrid), so two
+   fields side by side have their labels, controls, hints and levels on the same lines whatever
+   the text in either does. A track gives up its minimum before the frame scrolls sideways. */
+
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  column-gap: 14px;
+  row-gap: 0;
+  min-width: 0;
+}
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  grid-row: span 4;
+  min-width: 0;
+  padding-bottom: 14px;
+}
+.f-label {
+  font-size: 0.92em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.f-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  min-height: 28px;
+  margin-top: 3px;
+}
+.f-control input[type="text"], .f-control input[type="number"], .f-control textarea, .pane-body .q-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 2px 8px;
+  margin: 0;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 4px;
+}
+.f-control textarea { height: auto; min-height: 64px; resize: vertical; }
+.f-control textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.f-control .mono { font-family: var(--vscode-editor-font-family); }
+.f-control input:invalid { border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+/* On or off: a switch of a known size, 28 px high. */
+.f-control input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  margin: 0;
+  cursor: pointer;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground));
+  border-radius: 99px;
+}
+.f-control input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 99px;
+  background: var(--vscode-descriptionForeground);
+}
+.f-control input[type="checkbox"]:checked {
+  background: var(--vscode-button-background);
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-button-background));
+}
+.f-control input[type="checkbox"]:checked::before {
+  left: 23px;
+  background: var(--vscode-button-foreground);
+}
+.f-control input[type="checkbox"]:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.f-hint {
+  margin: 4px 0 0;
+  font-size: 0.86em;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.f-key {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+.f-level {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 6px;
+  align-items: center;
+  margin-top: 5px;
+  font-size: 0.86em;
+  color: var(--vscode-descriptionForeground);
+}
+.f-level:empty { margin-top: 0; }
+.f-origin { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.f-origin:empty { display: none; }
+.f-fixed { overflow-wrap: anywhere; }
+
+/* ---- Lists in a pane: sessions, files, problems ------------------------------------------ */
+
+.rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  min-height: 40px;
+  padding: 3px 6px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 5px;
+}
+.row.current { border-color: var(--vscode-focusBorder); }
+.row.plain-row { min-height: 0; padding: 5px 8px; font-size: 0.9em; overflow-wrap: anywhere; }
+.row.plain-row.error { color: var(--vscode-errorForeground); }
+button.row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  height: auto;
+  min-height: 32px;
+  min-width: 0;
+  padding: 2px 4px;
+  text-align: left;
+  white-space: normal;
+  color: var(--vscode-foreground);
+  background: transparent;
+  border: 0;
+}
+button.row-main:hover { background: var(--vscode-list-hoverBackground, var(--vscode-toolbar-hoverBackground)); }
+.row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-detail { font-size: 0.84em; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-buttons { display: flex; gap: 4px; }
+.row[aria-selected="true"] { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0 0 8px;
+  font-size: 0.92em;
+}
+.facts dt { font-weight: 600; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts dd.warn { color: var(--vscode-editorWarning-foreground); }
+.facts dd.error { color: var(--vscode-errorForeground); }
+.stderr { max-height: 16em; overflow: auto; font-size: 0.86em; }
+.stderr:empty::before { content: "Nothing."; color: var(--vscode-descriptionForeground); }
+
+/* ---- Account: the steps of a sign-in, as cards ------------------------------------------- */
+
+.flow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 10px; }
+.flow:empty { display: none; }
+.flow .card .title { font-family: var(--vscode-font-family); }
+.code-big {
+  margin: 6px 0;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 1.5em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* ---- What an editor command left to be answered, above the composer ---------------------- */
+
+.tasks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 6px; }
+.task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 7px 8px;
+  background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+  border: 1px solid var(--vscode-panel-border);
+  border-left: 3px solid var(--vscode-editorInfo-foreground, var(--vscode-charts-blue));
+  border-radius: 5px;
+  font-size: 0.92em;
+}
+.task-title { font-weight: 600; overflow-wrap: anywhere; }
+.task-detail { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.task .q-input { margin-top: 0; }
+.task-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+button.linkish {
+  height: auto;
+  min-height: 28px;
+  padding: 0 2px;
+  color: var(--vscode-textLink-foreground);
+  background: transparent;
+  border: 0;
+  text-align: left;
+  text-decoration: underline;
+  white-space: normal;
+}
+button.linkish:hover { color: var(--vscode-textLink-activeForeground); background: transparent; }
+button.model-btn { min-width: 0; padding: 0 8px; text-align: left; }
+.model-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- Header bar ------------------------------------------------------------------------ */
 
@@ -99,7 +463,7 @@ select, button, textarea, input { font: inherit; }
 select {
   width: 100%;
   min-width: 0;
-  height: 26px;
+  height: 28px;
   padding: 0 6px;
   color: var(--vscode-dropdown-foreground);
   background: var(--vscode-dropdown-background);
@@ -107,7 +471,7 @@ select {
   border-radius: 4px;
 }
 button {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
@@ -123,11 +487,21 @@ button.second {
 }
 button.second:hover { background: var(--vscode-button-secondaryHoverBackground); }
 button.icon-btn {
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
   font-size: 0.88em;
 }
+/* Small to look at, 28 px to press: the part outside the drawn button takes the press too. */
+button.mini::after, button.plain::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  right: 0;
+  bottom: -4px;
+  left: 0;
+}
 button.mini {
+  position: relative;
   height: 20px;
   padding: 0 6px;
   font-size: 0.82em;
@@ -141,6 +515,7 @@ button.mini:hover {
   background: var(--vscode-toolbar-hoverBackground);
 }
 button.plain {
+  position: relative;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -153,82 +528,6 @@ button:disabled, select:disabled { opacity: 0.55; cursor: default; }
 select:focus, button:focus-visible, textarea:focus, input:focus, .link:focus-visible, .file-chip:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
-}
-
-/* ---- Settings / Autocomplete Tune Drawer ----------------------------------------------- */
-
-.settings-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
-  border-bottom: 1px solid var(--vscode-panel-border);
-  font-size: 0.9em;
-}
-.sp-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-}
-.sp-label {
-  font-size: 0.88em;
-  font-weight: 600;
-  color: var(--vscode-descriptionForeground);
-}
-.sp-val {
-  font-family: var(--vscode-editor-font-family);
-  font-size: 0.86em;
-  padding: 0 6px;
-  border-radius: 99px;
-  background: var(--vscode-badge-background);
-  color: var(--vscode-badge-foreground);
-}
-.sp-slider {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--vscode-button-background);
-  cursor: pointer;
-}
-.sp-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.preset-btn.active {
-  color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
-  border-color: var(--vscode-button-background);
-}
-.sp-grid {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-}
-.sp-field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.sp-checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 2px;
-}
-.sp-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 0.88em;
-  color: var(--vscode-foreground);
-  cursor: pointer;
-}
-.sp-check input {
-  margin: 0;
-  accent-color: var(--vscode-button-background);
 }
 
 /* ---- Subagent / Team strip ------------------------------------------------------------- */
@@ -668,7 +967,7 @@ pre {
 .q-block { margin: 0 0 10px; }
 .q-header { font-size: 0.82em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--vscode-descriptionForeground); }
 .q-options { display: flex; flex-wrap: wrap; gap: 5px; margin: 5px 0 6px; }
-.q-opt { height: auto; min-height: 26px; padding: 3px 9px; white-space: normal; text-align: left; }
+.q-opt { height: auto; min-height: 28px; padding: 3px 9px; white-space: normal; text-align: left; }
 .q-input {
   display: block;
   width: 100%;
@@ -697,7 +996,7 @@ pre {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
-  min-height: 26px;
+  min-height: 28px;
   margin-top: 4px;
   font-size: 0.9em;
   color: var(--vscode-descriptionForeground);
@@ -766,6 +1065,7 @@ footer {
 
 .attached {
   display: grid;
+  min-height: 28px;
   grid-template-columns: minmax(0, 1fr) 22px;
   gap: 4px;
   align-items: center;
@@ -805,7 +1105,7 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
-  min-height: 26px;
+  min-height: 28px;
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--vscode-panel-border);
@@ -849,3 +1149,17 @@ textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .note .note-action { margin-left: 8px; }
 .md code.file-ref:focus-visible, .file-chip:focus-visible, .link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+/* ---- High contrast, and no motion where none is wanted ----------------------------------- */
+
+.vscode-high-contrast button.tab[aria-selected="true"], .vscode-high-contrast-light button.tab[aria-selected="true"] {
+  outline: 1px solid var(--vscode-contrastActiveBorder);
+  outline-offset: -2px;
+}
+.vscode-high-contrast .row, .vscode-high-contrast .task, .vscode-high-contrast-light .row, .vscode-high-contrast-light .task {
+  border-color: var(--vscode-contrastBorder);
+}
+button.tab:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

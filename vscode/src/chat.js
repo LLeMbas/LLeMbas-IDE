@@ -4,7 +4,7 @@
 // in a shown file — is a hook. No `vscode` here.
 const { EventEmitter } = require('node:events');
 const { promptParams } = require('./context');
-const { WORDS, compareVersions, minClient, notSignedIn, say } = require('./words');
+const { MIN_CLI, WORDS, compareVersions, minClient, notSignedIn, say } = require('./words');
 
 const DETAIL_MAX = 20000;
 // How long a request may go unanswered. A turn has no limit (Stop ends it); what would leave
@@ -111,6 +111,8 @@ class Chat extends EventEmitter {
     this._clearSession();
     this.models = [];
     this.settings = null;
+    this.lastStderr = []; // what the last agent wrote, kept after it is gone
+    this.lastExit = '';
   }
 
   _clearSession() {
@@ -122,6 +124,7 @@ class Chat extends EventEmitter {
     this.modes = [];
     this.mode = null;
     this.model = null;
+    this.effort = null;
     this.title = '';
     this.progress = '';
     this.usage = null;
@@ -171,6 +174,7 @@ class Chat extends EventEmitter {
       mode: this.mode,
       modes: this.modes.map((m) => ({ id: String(m.id), name: String(m.name || m.id) })),
       model: this.model,
+      effort: this.effort,
       models: this.models.filter((m) => !Array.isArray(m.for) || m.for.includes('main')).map((m) => ({ id: String(m.id), name: String(m.name || m.id) })),
       progress: this.progress,
       usage: this.usage,
@@ -178,6 +182,29 @@ class Chat extends EventEmitter {
       canSteer: !!(this.session && this.has('steer')),
       canCompact: !!(this.session && !this.busy && this.has('compact')),
       commands: this.commands,
+    };
+  }
+
+  /** The agent as the Status view shows it: whether it runs, what it is, and what it last wrote. */
+  status() {
+    const agent = this.agent && !this.agent.stopped ? this.agent : null;
+    const ready = !!(agent && agent.ready);
+    const min = ready ? minClient(agent.info) : '';
+    const mine = this.io.version || '';
+    const lembas = (ready && agent.info && agent.info._meta && agent.info._meta.lembas) || {};
+    return {
+      agent: ready ? 'running' : agent ? 'starting' : this.startError ? 'failed' : 'stopped',
+      cliVersion: ready ? agent.version : '',
+      harness: typeof lembas.harness_spec === 'string' ? lembas.harness_spec : '',
+      minCli: MIN_CLI,
+      tooOld: ready ? agent.tooOld : '',
+      minClient: min,
+      clientTooOld: min && mine && compareVersions(mine, min) === -1 ? WORDS.client_too_old_for_server(mine, min) : '',
+      startError: this.startError || '',
+      lastExit: this.lastExit,
+      stderr: (agent ? agent.stderr : this.lastStderr).slice(-40),
+      session: !!this.session,
+      busy: this.busy,
     };
   }
 
@@ -236,13 +263,15 @@ class Chat extends EventEmitter {
     if (this.agent !== agent) return;
     const had = this.session !== null || this.sessionStarting !== null || this.busy;
     this.agent = null;
+    this.lastStderr = Array.isArray(agent.stderr) ? agent.stderr.slice() : [];
+    this.lastExit = e && e.started ? `The agent stopped (${e.signal ? 'signal ' + e.signal : 'exit ' + e.code})${e.last ? ': ' + e.last : '.'}` : '';
     for (const card of [...this.cards.values()]) this._settle(card, 'The agent stopped before this was answered.');
     for (const q of [...this.questions.values()]) this._settleQuestion(q, 'The agent stopped before this was answered.');
     for (const pl of [...this.planCards.values()]) this._settlePlan(pl, 'The agent stopped before this was answered.');
     this._clearSession();
     if (e && e.started && had) {
       this.note(`The agent stopped (${e.signal ? 'signal ' + e.signal : 'exit ' + e.code})${e.last ? ': ' + e.last : '.'}`, 'error');
-      this.note('The next message starts it again. The Output panel (LLeMbas) shows what it wrote.');
+      this.note('The next message starts it again. Status shows what it wrote.', 'info', 'status');
     } else if (!e && had && !this.quietRetire) this.note('The agent was stopped. The next message starts a new session.');
     this.emit('stopped');
     this.emit('state');
@@ -322,6 +351,7 @@ class Chat extends EventEmitter {
       this.modes = (r.modes && Array.isArray(r.modes.availableModes) && r.modes.availableModes) || [];
       this.mode = (r.modes && r.modes.currentModeId) || lembas.mode || null;
       this.model = lembas.model || null;
+      this.effort = typeof lembas.effort === 'string' ? lembas.effort : null;
       this.emit('state');
       if (agent.has('editor')) this.loadModels().catch(() => {});
       if (agent.has('commands')) this.loadCommands().catch(() => {});
@@ -440,6 +470,7 @@ class Chat extends EventEmitter {
     if (!(await this.ensureSession())) return false;
     const r = await this.agent.request('_lembas/configure', { sessionId: this.session, model: id }, WAIT.quick);
     this.model = (r && r.model) || id;
+    if (r && typeof r.effort === 'string') this.effort = r.effort;
     this.emit('state');
     return true;
   }
@@ -505,6 +536,7 @@ class Chat extends EventEmitter {
     this.modes = (r.modes && Array.isArray(r.modes.availableModes) && r.modes.availableModes) || [];
     this.mode = (r.modes && r.modes.currentModeId) || lembas.mode || null;
     this.model = lembas.model || null;
+    this.effort = typeof lembas.effort === 'string' ? lembas.effort : null;
     this.items = [];
     const showThoughts = !!this.options().showThoughts;
     for (const turn of Array.isArray(r.turns) ? r.turns : []) {
@@ -547,6 +579,19 @@ class Chat extends EventEmitter {
     return true;
   }
 
+  /**
+   * Delete a stored session (`_lembas/session/delete`). The one that is open is let go of first.
+   * Resolves `false` where this CLI cannot, or a turn runs in the session to delete.
+   */
+  async deleteSession(sessionId) {
+    const agent = await this.connect(false);
+    if (!agent || !agent.has('delete')) return false;
+    if (sessionId === this.session && this.busy) return false;
+    await agent.request('_lembas/session/delete', { sessionId }, WAIT.quick);
+    if (this.agent === agent && sessionId === this.session) await this.newSession();
+    return true;
+  }
+
   /** Read the two saved model settings, or save `set` first (`_lembas/editor/settings`). */
   async editorSettings(set) {
     const r = await this.request('_lembas/editor/settings', set ? { set } : {}, false, WAIT.quick);
@@ -562,6 +607,11 @@ class Chat extends EventEmitter {
       if (params.sessionId === this.session && params.update) this._onUpdate(params.update);
     } else if (method === '_lembas/edit/delta') {
       this.emit('editDelta', params);
+    } else if (method === '_lembas/session/deleted') {
+      // Deleted on this computer (the terminal's `/delete`): the conversation shown is gone.
+      if (params.sessionId && params.sessionId === this.session && !this.busy) {
+        this.newSession().then(() => this.note('This session was deleted on this computer. The next message starts a new one.'));
+      }
     } else if (method === '_lembas/permission/settled') {
       for (const card of [...this.cards.values()]) {
         if (card.item.toolCallId === params.toolCallId) this._settle(card, 'Answered elsewhere, or no longer waited for.');
@@ -577,6 +627,7 @@ class Chat extends EventEmitter {
       if (params.sessionId !== this.session || !ev) return;
       if (ev.type === 'model' && typeof ev.ref === 'string') {
         this.model = ev.ref;
+        if (typeof ev.effort === 'string') this.effort = ev.effort;
         this.emit('state');
       } else if (ev.type === 'mode' && typeof ev.mode === 'string') {
         this.mode = ev.mode;

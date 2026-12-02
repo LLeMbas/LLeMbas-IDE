@@ -1,7 +1,7 @@
 {
   "name": "llembas",
   "displayName": "LLeMbas",
-  "description": "LLeMbas in your editor: chat with the agent, ask about a selection, have it rewritten as a diff, and autocomplete — a client of the LLeMbas CLI.",
+  "description": "LLeMbas in your editor, in one side panel: chat with the agent, ask about a selection, have it rewritten as a diff, autocomplete, and every setting — a client of the LLeMbas CLI.",
   "version": "0.0.0",
   "publisher": "llembas",
   "icon": "media/logo.png",
@@ -53,6 +53,8 @@
       { "command": "llembas.chooseMode", "title": "Choose the Mode", "category": "LLeMbas" },
       { "command": "llembas.chooseModel", "title": "Choose This Session's Model", "category": "LLeMbas" },
       { "command": "llembas.modelSettings", "title": "Models (Autocomplete and Main)", "category": "LLeMbas" },
+      { "command": "llembas.settings", "title": "Settings (in the Panel)", "category": "LLeMbas" },
+      { "command": "llembas.status", "title": "Status of the Agent", "category": "LLeMbas" },
       { "command": "llembas.chooseAutocompleteModel", "title": "Choose the Autocomplete Model", "category": "LLeMbas" },
       { "command": "llembas.chooseMainModel", "title": "Choose the Main Model", "category": "LLeMbas" },
       { "command": "llembas.restart", "title": "Stop the Agent (It Starts Again When Needed)", "category": "LLeMbas" },
@@ -80,8 +82,10 @@
         { "command": "llembas.resumeSession", "when": "view == llembas.chat", "group": "llembas@2" },
         { "command": "llembas.openFile", "when": "view == llembas.chat", "group": "llembas@3" },
         { "command": "llembas.modelSettings", "when": "view == llembas.chat", "group": "llembas@4" },
-        { "command": "llembas.restart", "when": "view == llembas.chat", "group": "llembas@5" },
-        { "command": "llembas.signIn", "when": "view == llembas.chat", "group": "llembas@6" }
+        { "command": "llembas.settings", "when": "view == llembas.chat", "group": "llembas@5" },
+        { "command": "llembas.signIn", "when": "view == llembas.chat", "group": "llembas@6" },
+        { "command": "llembas.status", "when": "view == llembas.chat", "group": "llembas@7" },
+        { "command": "llembas.restart", "when": "view == llembas.chat", "group": "llembas@8" }
       ],
       "commandPalette": [
         { "command": "llembas.acceptChange", "when": "llembas.hasProposal" },
@@ -125,7 +129,7 @@
         "llembas.complete.auto": {
           "type": "boolean",
           "default": true,
-          "description": "Suggest a completion as you type. Off: only when you ask for one (Alt+\\). It needs an autocomplete model, chosen on the server or with \"LLeMbas: Choose the Autocomplete Model\"."
+          "description": "Suggest a completion as you type. Off: only when you ask for one (Alt+\\). It needs an autocomplete model, chosen on the server or in the LLeMbas panel under Models."
         },
         "llembas.complete.debounce": {
           "type": "number",

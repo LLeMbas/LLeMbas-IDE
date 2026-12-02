@@ -166,11 +166,10 @@ class TabInputTextDiff {
 
 function make(pkg) {
   const state = {
-    config: {}, // 'llembas.command' -> value
-    inputs: [], // answers to showInputBox, in order
-    picks: [], // functions (items) => item, answers to showQuickPick, in order
-    answers: [], // answers to show…Message, in order (undefined: dismissed)
-    messages: [], // { level, text, buttons }
+    config: {}, // 'llembas.command' -> value: the User level
+    workspaceConfig: {}, // the same, at the Workspace level
+    asked: [], // every time the editor itself was made to ask: the panel is the only place that asks, so this stays empty
+    messages: [], // { level, text }: said, expecting no answer
     executed: [], // commands of the editor's own that were run
     external: [],
     commands: new Map(),
@@ -191,10 +190,20 @@ function make(pkg) {
   const defaults = {};
   for (const [key, def] of Object.entries(pkg.contributes.configuration.properties)) defaults[key] = def.default;
 
-  const message = (level) => (text, ...buttons) => {
-    state.messages.push({ level, text, buttons: buttons.filter((b) => typeof b === 'string') });
-    return Promise.resolve(state.answers.length ? state.answers.shift() : undefined);
+  // A message may be said; one that waits for an answer (a button, a modal) is what the panel replaced.
+  const message = (level) => (text, ...more) => {
+    if (more.length) {
+      state.asked.push(`show${level}Message with an answer to give: ${text}`);
+      throw new Error('a notification that expects an answer: ' + text);
+    }
+    state.messages.push({ level, text });
+    return Promise.resolve(undefined);
   };
+  const neverAsked = (what) => async () => {
+    state.asked.push(what);
+    throw new Error(`${what} was called: everything is asked in the panel`);
+  };
+  const changedSetting = (full) => state.configured.fire({ affectsConfiguration: (section) => full === section || full.startsWith(section + '.') });
 
   const api = {
     __: state,
@@ -241,12 +250,23 @@ function make(pkg) {
         get: (key) => {
           const full = `${section}.${key}`;
           if (!(full in defaults)) throw new Error('a setting that is not declared: ' + full);
-          return full in state.config ? state.config[full] : defaults[full];
+          return full in state.workspaceConfig ? state.workspaceConfig[full] : full in state.config ? state.config[full] : defaults[full];
         },
-        update: async (key, value) => {
+        inspect: (key) => {
+          const full = `${section}.${key}`;
+          if (!(full in defaults)) return undefined;
+          return { key: full, defaultValue: defaults[full], globalValue: state.config[full], workspaceValue: state.workspaceConfig[full] };
+        },
+        update: async (key, value, target) => {
           const full = `${section}.${key}`;
           if (!(full in defaults)) throw new Error('a setting that is not declared: ' + full);
-          state.config[full] = value;
+          if (target !== 1 && target !== 2) throw new Error('a setting is written at a level: ConfigurationTarget.Global or .Workspace');
+          const scope = pkg.contributes.configuration.properties[full].scope;
+          if (target === 2 && scope === 'machine') throw new Error(`Unable to write ${full} to Workspace Settings: it has machine scope`);
+          const level = target === 2 ? state.workspaceConfig : state.config;
+          if (value === undefined) delete level[full];
+          else level[full] = value;
+          changedSetting(full);
         },
       }),
       registerTextDocumentContentProvider: (scheme, provider) => {
@@ -310,14 +330,8 @@ function make(pkg) {
         state.statusItems.push(item);
         return item;
       },
-      showInputBox: async () => state.inputs.shift(),
-      showQuickPick: async (items, options) => {
-        const pick = state.picks.shift();
-        if (!pick) return undefined;
-        const chosen = pick(items, options);
-        if (chosen === undefined) throw new Error('the test picked nothing from: ' + items.map((i) => i.label).join(', '));
-        return chosen;
-      },
+      showInputBox: neverAsked('showInputBox'),
+      showQuickPick: neverAsked('showQuickPick'),
       showInformationMessage: message('info'),
       showWarningMessage: message('warning'),
       showErrorMessage: message('error'),
@@ -325,11 +339,7 @@ function make(pkg) {
         state.executed.push(['showTextDocument', doc]);
         return new TextEditor(doc);
       },
-      withProgress: (options, task) => {
-        const cancel = new EventEmitter();
-        state.cancelProgress = () => cancel.fire();
-        return task({ report: (r) => state.executed.push(['progress', r.message]) }, { onCancellationRequested: cancel.event, isCancellationRequested: false });
-      },
+      withProgress: neverAsked('withProgress'),
       onDidChangeVisibleTextEditors: state.visible.event,
       onDidChangeActiveTextEditor: state.active.event,
     },

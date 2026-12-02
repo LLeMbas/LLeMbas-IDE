@@ -17,7 +17,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 // than 1.30; everything older is written as 1.30).
 const API = {
   'window.showWarningMessage': '1.30', 'window.showInformationMessage': '1.30', 'window.showErrorMessage': '1.30', 'window.activeTextEditor': '1.30',
-  'window.visibleTextEditors': '1.30', 'window.showQuickPick': '1.30', 'window.showInputBox': '1.30', 'window.withProgress': '1.30',
+  'window.visibleTextEditors': '1.30',
   'window.showTextDocument': '1.30', 'window.createTextEditorDecorationType': '1.30', 'window.createStatusBarItem': '1.30',
   'window.createOutputChannel': '1.30', 'window.onDidChangeVisibleTextEditors': '1.30', 'window.onDidChangeActiveTextEditor': '1.30',
   'window.registerWebviewViewProvider': '1.50', 'window.tabGroups': '1.67',
@@ -30,13 +30,17 @@ const API = {
   'env.openExternal': '1.31', 'env.clipboard': '1.30',
   'Uri.file': '1.30', 'Uri.parse': '1.30', 'Uri.joinPath': '1.45', 'Uri.from': '1.45',
   Range: '1.30', Position: '1.30', ThemeColor: '1.30', CodeLens: '1.30', WorkspaceEdit: '1.30', EventEmitter: '1.30', MarkdownString: '1.30',
-  'EndOfLine.CRLF': '1.30', 'ProgressLocation.Notification': '1.30', 'OverviewRulerLane.Left': '1.30', 'ConfigurationTarget.Global': '1.30',
+  'EndOfLine.CRLF': '1.30', 'OverviewRulerLane.Left': '1.30', 'ConfigurationTarget.Global': '1.30', 'ConfigurationTarget.Workspace': '1.30',
   'ViewColumn.Beside': '1.30', ConfigurationTarget: '1.30', 'StatusBarAlignment.Right': '1.30', 'DiagnosticSeverity.Warning': '1.30',
   TabInputText: '1.67', TabInputTextDiff: '1.67', InlineCompletionItem: '1.68', 'InlineCompletionTriggerKind.Invoke': '1.68',
 };
 // Words after `vscode.` that are not the API: the names of the editor's own commands, in strings.
 const NOT_API = new Set(['diff', 'open']);
-const EDITOR_COMMANDS = { 'vscode.diff': '1.30', 'vscode.open': '1.30', setContext: '1.30', revealFileInOS: '1.30', 'editor.action.inlineSuggest.trigger': '1.58' };
+const EDITOR_COMMANDS = {
+  'vscode.diff': '1.30', 'vscode.open': '1.30', setContext: '1.30', revealFileInOS: '1.30', 'editor.action.inlineSuggest.trigger': '1.58',
+  // The Settings editor with a query (`@ext:` since 1.45), and the keyboard back to the editor.
+  'workbench.action.openSettings': '1.45', 'workbench.action.focusActiveEditorGroup': '1.30',
+};
 const THEME_COLORS = {
   'diffEditor.insertedTextBackground': '1.30', 'diffEditor.removedLineBackground': '1.65', 'editorGhostText.foreground': '1.59',
   'editorOverviewRuler.addedForeground': '1.30', 'editorOverviewRuler.deletedForeground': '1.30', 'editorOverviewRuler.modifiedForeground': '1.30',
@@ -62,6 +66,38 @@ test('every member of the vscode API that is used is known, and none is newer th
   for (const name of [...used].sort()) {
     assert.ok(API[name], `vscode.${name} is used and not in this test's list: add it, with the VS Code version it came in`);
     assert.ok(atMost(API[name]), `vscode.${name} came in ${API[name]}, after the ${pkg.engines.vscode} the extension says it needs`);
+  }
+});
+
+test('the panel is the only place that asks: no Quick Pick, no input box, no progress notification, no message with an answer', () => {
+  const code = source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const banned of ['showQuickPick', 'showInputBox', 'withProgress', 'createQuickPick', 'createInputBox', 'showOpenDialog', 'showSaveDialog', 'modal:']) {
+    assert.ok(!code.includes(banned), `extension.js must not use ${banned}`);
+  }
+  // A message of the editor's is said and nothing more: one argument, the text.
+  const calls = [...code.matchAll(/show(?:Information|Warning|Error)Message\(/g)];
+  assert.ok(calls.length > 10, 'the source was read');
+  for (const m of calls) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    let commas = 0;
+    let quote = '';
+    for (; i < code.length && depth > 0; i++) {
+      const ch = code[i];
+      if (quote) {
+        if (ch === '\\') i++;
+        else if (ch === quote) quote = '';
+        // A template's own expressions are not arguments: commas inside `${…}` are counted by depth below.
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+      else if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') depth--;
+      else if (ch === ',' && depth === 1) commas++;
+    }
+    const text = code.slice(m.index, i);
+    if (/,\s*\)$/.test(text)) commas--; // a comma after the last argument is not another one
+    assert.equal(commas, 0, 'a message with more than its text: ' + text.slice(0, 120));
   }
 });
 
@@ -91,6 +127,7 @@ test('the manifest contributes only what exists: commands, menus, keys, the view
   // The view: its container, its id as the code uses it, and what wakes the extension.
   assert.equal(c.viewsContainers.activitybar[0].id, 'llembas');
   assert.deepEqual(c.views.llembas, [{ type: 'webview', id: 'llembas.chat', name: 'Chat' }]);
+  assert.equal(Object.keys(c.views).length, 1, 'one panel: everything is a view inside it');
   assert.ok(source.includes("const VIEW_ID = 'llembas.chat'"));
   assert.ok(fs.existsSync(path.join(ROOT, c.viewsContainers.activitybar[0].icon)) && fs.existsSync(path.join(ROOT, pkg.icon)) && fs.existsSync(path.join(ROOT, pkg.main)));
   assert.ok(pkg.activationEvents.includes('onStartupFinished'), 'inline suggestions and the status item are there before the view is opened');
