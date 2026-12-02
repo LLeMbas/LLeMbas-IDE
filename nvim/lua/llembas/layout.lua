@@ -158,9 +158,16 @@ function M.top_cells(width)
     { id = "autocomplete", text = "AC " .. (s.autocomplete and "on" or "off"), width = 6, prio = 4,
       hl = s.autocomplete and "LLeMbasBar" or "LLeMbasBarOff" },
   }
+  -- Tab pages have no line of their own under this bar: which one this is, when there are several.
+  local tabs = #vim.api.nvim_list_tabpages()
+  if tabs > 1 then
+    cells[#cells + 1] = { id = "tabs", text = ("tab %d/%d"):format(vim.api.nvim_tabpage_get_number(0), tabs), width = 9, prio = 4, hl = "LLeMbasBarFact" }
+    cells[5].prio = 5
+    cells[4].prio = 6
+  end
   local b, d = branch(), diagnostics()
-  if b ~= "" then cells[#cells + 1] = { id = "branch", text = b, width = 14, prio = 7, hl = "LLeMbasBarFact" } end
-  if d ~= "" then cells[#cells + 1] = { id = "problems", text = d, width = 7, prio = 6, hl = "LLeMbasBarFact" } end
+  if b ~= "" then cells[#cells + 1] = { id = "branch", text = b, width = 14, prio = 9, hl = "LLeMbasBarFact" } end
+  if d ~= "" then cells[#cells + 1] = { id = "problems", text = d, width = 7, prio = 8, hl = "LLeMbasBarFact" } end
   return cells
 end
 
@@ -196,7 +203,7 @@ end
 
 local function search_count()
   if vim.v.hlsearch ~= 1 then return "" end
-  local ok, c = pcall(vim.fn.searchcount, { maxcount = 999, timeout = 30 })
+  local ok, c = pcall(vim.fn.searchcount, { maxcount = 999, timeout = 10 })
   if not ok or type(c) ~= "table" or (c.total or 0) == 0 then return "" end
   if c.incomplete == 1 then return "?/?" end
   return ("%d/%s"):format(c.current or 0, c.incomplete == 2 and "999+" or tostring(c.total))
@@ -221,6 +228,8 @@ end
 --- `%l`, `%v` and `%S` are the statusline's own items, so they are as live as Neovim's. `%S` is
 --- the one item whose width Neovim decides (an empty one takes no cell at all), so it stands at
 --- the very end, in the five cells kept for it, where it moves nothing else.
+--- Under 120 columns the keys need the room: the search count and the pending operator are then
+--- where stock Neovim shows them, in the command line's row ('showcmdloc' is "last").
 local function vim_segment(width)
   local rec = vim.fn.reg_recording()
   local mode = mode_word()
@@ -488,7 +497,9 @@ function M.bars()
     if not Y.saved.statusline then Y.saved.statusline = { vim.o.statusline, vim.o.laststatus, vim.o.showcmdloc } end
     vim.o.statusline = "%!v:lua.require'llembas.layout'.bottom()"
     vim.o.laststatus = 3
-    vim.o.showcmdloc = "statusline" -- the pending operator is the bar's %S
+    -- The pending operator: the bar's %S where the bar is wide enough to have a cell for it,
+    -- otherwise in the command line's row, as Neovim itself shows it.
+    vim.o.showcmdloc = vim.o.columns >= 120 and "statusline" or "last"
   elseif Y.saved.statusline then
     vim.o.statusline, vim.o.laststatus, vim.o.showcmdloc = Y.saved.statusline[1], Y.saved.statusline[2], Y.saved.statusline[3]
     Y.saved.statusline = nil
@@ -580,6 +591,7 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("VimResized", { group = group, callback = function()
     -- A new size is judged anew: what was opened by hand at the old one no longer holds.
     Y.forced = {}
+    if Y.saved.statusline then vim.o.showcmdloc = vim.o.columns >= 120 and "statusline" or "last" end
     vim.schedule(M.apply)
   end })
   vim.api.nvim_create_autocmd({ "WinResized", "VimLeavePre" }, { group = group, callback = function()
@@ -596,6 +608,8 @@ function M.setup(opts)
     Y.applying = true
     M.hide()
     Y.applying = false
+    -- A quit that did not happen (unsaved changes, a no to the question): the bars come back.
+    vim.defer_fn(function() if Y.on then M.apply() end end, 60)
   end })
   Y.ai = L().settings().ai
   if vim.v.vim_did_enter == 1 then

@@ -100,7 +100,9 @@ end
 --- A row as its line: the git mark, the indent, the fold mark of a directory, the name.
 local function line_of(row)
   local fold = row.dir and (T.open[row.path] and "▾ " or "▸ ") or "  "
-  return mark_of(row) .. " " .. ("  "):rep(row.depth) .. fold .. row.name .. (row.dir and "/" or "")
+  -- A name is shown as text on one line, whatever bytes it has.
+  local name = row.name:gsub("[%c]", "?")
+  return mark_of(row) .. " " .. ("  "):rep(row.depth) .. fold .. name .. (row.dir and "/" or "")
 end
 
 function M.render()

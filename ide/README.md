@@ -122,8 +122,9 @@ does: a new version of the IDE carries new pins.
   code, the tree, the prompt, the settings lines, the transcript, and a proposed change. It is
   made from the same table that maps the keys, so it cannot show a key that is not bound, and it
   is cut from the end to fit, never wrapped. At its right end is Neovim's own state: the mode,
-  `+` for unsaved changes, the macro being recorded, the search count, the line and column, and
-  the pending operator.
+  `+` for unsaved changes, the macro being recorded, the line and column, and from 120 columns
+  the search count and the pending operator (narrower, those two are where stock Neovim shows
+  them, in the command line's row under the bar).
 - **The tree** (left). Open by default, 26 columns. The file you are in is followed and marked.
   `Enter` opens a file and opens or closes a directory (`→`/`←` too), `a` makes a file — or a
   directory when the name ends in `/` — `r` renames or moves, `d` deletes after asking (into the

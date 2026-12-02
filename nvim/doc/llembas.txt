@@ -188,7 +188,11 @@ which can be switched off (`bars = { top = false }`, |:LLeMbasBars|):
     bottom   the keys for the bar that has the focus (|llembas-keys|), and
              Neovim's own state: mode, modified, macro, search count, line
              and column, pending operator. It is the 'statusline' (with
-             'laststatus' 3 and 'showcmdloc' statusline).
+             'laststatus' 3). From 120 columns the search count and the
+             pending operator have cells in it ('showcmdloc' statusline);
+             narrower, the keys need the room and both are where stock Neovim
+             shows them, in the command line's row.
+             With several tab pages the top bar says which one this is.
     tree     the file tree on the left (|llembas-tree|).
     chat     the right bar: the settings lines (model, mode, effort,
              autocomplete — <CR> on a line opens its choices under it, <CR>

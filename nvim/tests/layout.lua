@@ -616,6 +616,29 @@ local function run()
   layout.focus("code")
   vim.cmd("edit " .. vim.fn.fnameescape(tmp .. "/sample.py"))
 
+  -- ── What a model or a file's name says is text. ─────────────────────────────────────────────────
+  local title = L._state.title
+  L._state.title = "50% done\nnext %#Error#line %{1+1}"
+  check("a title is shown as text on one line: no line break, no highlight or expression of its own, the bar as wide as ever",
+    top():find("│ 50% done next %#Error#line %{1+1} ", 1, true) ~= nil and width(top()) == 160, top())
+  L._state.title = title
+  local odd = tmp .. "/odd\nname.py"
+  if pcall(vim.fn.writefile, { "" }, odd) and vim.uv.fs_stat(odd) then
+    tree.refresh()
+    check("a file's name with a line break in it is one row of the tree", vim.tbl_contains(tree.lines(), "    odd?name.py")
+      or vim.tbl_contains(tree.lines(), "?   odd?name.py"), tree.lines())
+    vim.fn.delete(odd)
+    tree.refresh()
+  end
+  vim.cmd("tabnew")
+  check("a second tab page: the top bar says which one this is", top():find("│ tab 2/2   ", 1, true) ~= nil and width(top()) == 160, top())
+  vim.cmd("tabclose")
+  vim.cmd("2,3LLeMbasPrompt rewrite")
+  check(":2,3LLeMbasPrompt rewrite: the lines come along and the prompt says rewrite",
+    L.intent() == "rewrite" and L.settings().attachment == "sample.py:2-3" and vim.api.nvim_get_current_buf() == chat.ibuf, L.settings())
+  L.intent("ask")
+  feed("<Esc>")
+
   -- ── AI off: a plain editor. ─────────────────────────────────────────────────────────────────────
   local agent = L._state.conn and L._state.conn.proc.pid
   feed("<C-S-I>")
