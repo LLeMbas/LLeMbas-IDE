@@ -97,7 +97,7 @@ COMMANDS                                                    *llembas-commands*
     a picker with presets and a custom token count input.
 
 :LLeMbasAutocompleteInstructions [text|-]         *:LLeMbasAutocompleteInstructions*
-    Set custom instructions sent with autocomplete requests ("-" clears them).
+    Your own instructions for suggestions ("-" clears them).
 
 :LLeMbasAutocompleteModel[!] [model]               *:LLeMbasAutocompleteModel*
     The model that writes suggestions, saved in your account; without a name,
@@ -129,13 +129,17 @@ COMMANDS                                                    *llembas-commands*
     Toggle showing model thinking in the transcript.
 
 :LLeMbasOpen                                                    *:LLeMbasOpen*
-    Open the file the agent showed last with the system's viewer.
+    Open the file the agent showed last. Only a picture, a PDF, sound, video
+    or plain text, and only when the file's first bytes are what its name
+    says: plain text opens here (read-only), the rest in the system's
+    viewer. Anything else is named and left alone.
 
 :LLeMbasStop                                                    *:LLeMbasStop*
     Stop the running turn.
 
 :LLeMbasNew[!]                                                   *:LLeMbasNew*
-    Start a new session (! ends a hung turn). Old sessions stay in the CLI.
+    Start a new session (! also ends the agent when a turn hangs). Old
+    sessions stay in the CLI.
 
 :LLeMbasMode [mode]                                             *:LLeMbasMode*
     Change the session's mode (works live mid-turn); without an arg, pick.
@@ -303,6 +307,11 @@ require("llembas").prompt({opts})                              *llembas.prompt()
     |:LLeMbasPrompt|: `intent`, `first`, `last`, `attach = false`.
 require("llembas").intent([{name}])                            *llembas.intent()*
     Set, and return, what <CR> in the prompt will do.
+require("llembas").cli()                                          *llembas.cli()*
+    The command that starts the agent, as a list, or nil and why: `cmd` as
+    set, and a bare `lembas` that is not on this editor's PATH where the
+    CLI's installer puts it (~/.local/bin). The one place that decides
+    whether the LLeMbas CLI is installed.
 require("llembas").effort([{level}])   .ai([{on}])   .autocomplete([{on}])
 require("llembas").cycle_mode()        .menu()
     As the commands of those names.
@@ -327,6 +336,51 @@ What is remembered                                          *llembas-remembered*
     LLeMbas CLI's to remember (the model last used in a directory), and the
     autocomplete and main model are your account's
     (|:LLeMbasAutocompleteModel|, |:LLeMbasMainModel|).
+
+    After |:cd| the new directory's own hold: the mode and the effort a
+    session starts with, LLeMbas and suggestions on or off.
+
+==============================================================================
+WHAT IS SENT                                                *llembas-privacy*
+
+Everything goes to the LLeMbas CLI on this computer, and from there to your
+LLeMbas server: nowhere else.
+
+What you send        the message you type; lines you ask about, have
+                     explained or rewritten; a file you name with @.
+With a message       the name of the file you are in, the cursor's line, the
+                     lines that came along, the diagnostics on them, and the
+                     NAMES (not the text) of the other open files
+                     (`send_open_file = false`: none of this).
+With a suggestion    the text around the cursor (up to 400 lines before it
+                     and 100 after), the file's name and type, and the TEXT
+                     of up to six other open files (the first 400 lines of
+                     each), of which the CLI puts pieces beside it.
+
+What goes along without your pointing at it — the other files' names and
+text — is held to three rules:
+
+1. Only files inside the working directory (|:pwd|).
+2. Never a file that looks like it holds secrets, by its name or its place:
+   `.env` and `.env.*` (but not `.env.example`, `.env.sample`,
+   `.env.template`), `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+   `*.keystore`, `*.ppk`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`,
+   `id_dsa*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`,
+   `.git-credentials`, `credentials*`, `secrets.*`, `secret.*`, and
+   anything under `.ssh/`, `.gnupg/`, `.aws/`, `.kube/`, `.docker/` or
+   `.azure/`.
+3. Never a file the project's .gitignore leaves out (git is asked, once a
+   file; a file git has not answered for yet is left out).
+
+In a file that looks like it holds secrets no suggestion is asked for at
+all, so nothing of it is sent; that is said once. A file the project
+ignores, or one outside the working directory, still gets suggestions while
+you type in it: its own text around the cursor is what a suggestion is made
+from.
+
+The agent itself reads and writes files as a turn needs them, under the
+CLI's permissions; that is the CLI's to allow or ask about, and is not
+limited by the rules above. |:LLeMbasAI| off sends nothing at all.
 
 ==============================================================================
 WHEN SOMETHING IS WRONG                                     *llembas-trouble*

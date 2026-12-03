@@ -4,7 +4,7 @@
 local M = {}
 local ns = vim.api.nvim_create_namespace("llembas-complete")
 
-local st = { timer = nil, seq = 0, asked = nil, shown = nil, off = nil, said = false, last_warm = nil, installed = false }
+local st = { timer = nil, seq = 0, asked = nil, shown = nil, off = nil, said = false, last_warm = nil, installed = false, said_private = {} }
 
 local PREFIX_MAX, SUFFIX_MAX = 16000, 4000
 -- Refusals that stay true until something is changed: said once, and typing asks no more.
@@ -136,15 +136,25 @@ local function usable(buf)
   return vim.bo[buf].buftype == "" and vim.bo[buf].modifiable
 end
 
---- Collect up to 6 other loaded file buffers' text so the CLI can prefer unsaved open buffers
---- for session-aware autocomplete context.
+--- Whether `buf` is a file that looks like it holds secrets: no suggestion is asked for in it,
+--- so that nothing of it is sent.
+function M.private(buf)
+  local name = vim.api.nvim_buf_get_name(buf)
+  return name ~= "" and require("llembas.private").looks_secret(name)
+end
+
+--- The text of up to six other open files (the first 400 lines of each), which the CLI may put
+--- pieces of beside the text around the cursor. Only files of this project, and never one that
+--- looks like it holds secrets or that the project's .gitignore leaves out (|llembas-privacy|).
 local function open_snippets(exclude_buf)
+  local private = require("llembas.private")
+  local roots = private.roots()
   local out = {}
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if #out >= 6 then break end
     if b ~= exclude_buf and vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == "" then
       local name = vim.api.nvim_buf_get_name(b)
-      if name ~= "" then
+      if name ~= "" and private.may_send(name, roots) then
         local text = table.concat(vim.api.nvim_buf_get_lines(b, 0, 400, false), "\n")
         if #text > 0 and #text <= 32768 then
           out[#out + 1] = { path = name, text = text }
@@ -162,7 +172,7 @@ function M.warm(buf)
   local conn = L()._state.conn
   if not conn or not L()._state.ready or not L()._state.caps.editor then return end
   local name = vim.api.nvim_buf_get_name(buf)
-  if name == "" then return end
+  if name == "" or require("llembas.private").looks_secret(name) then return end
   local cwd = vim.fn.getcwd()
   local key = (L()._state.session or "") .. "|" .. cwd .. "|" .. name
   if st.last_warm == key then return end
@@ -182,6 +192,14 @@ function M.request(manual)
   if not usable(buf) then return end
   if L()._state.ai == false then
     if manual then say("no suggestion: LLeMbas is off", true) end
+    return
+  end
+  if M.private(buf) then
+    -- Said once a file, and again when it is asked for by hand.
+    if manual or not st.said_private[buf] then
+      st.said_private[buf] = true
+      say("no suggestions in this file: its name says it may hold secrets, so nothing of it is sent", true)
+    end
     return
   end
   local win = vim.api.nvim_get_current_win()
@@ -209,7 +227,7 @@ function M.request(manual)
       return
     end
     if not L()._state.caps.editor then
-      st.off = "this LLeMbas CLI has no autocomplete yet. Update the CLI."
+      st.off = L()._words.too_old
       st.why = st.off
       if manual or not st.said then
         st.said = true
@@ -337,8 +355,14 @@ local function typed()
   M.clear()
   local c = L().config.complete
   if not c.auto or st.off or L()._state.ai == false or (st.wait_until and vim.uv.now() < st.wait_until) then return cancel() end
-  if not usable(vim.api.nvim_get_current_buf()) then return end
+  local buf = vim.api.nvim_get_current_buf()
+  if not usable(buf) then return end
   cancel()
+  -- A file that is never sent asks for nothing; that is said once, when typing in it begins.
+  if M.private(buf) then
+    if not st.said_private[buf] then M.request(false) end
+    return
+  end
   st.timer = st.timer or vim.uv.new_timer()
   st.timer:start(c.debounce_ms, 0, vim.schedule_wrap(function()
     if M._typing() then M.request(false) end

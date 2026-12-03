@@ -23,6 +23,34 @@ local function events_of(text)
 end
 M._events_of = events_of
 
+--- A reader of `lembas login --json`'s output as it arrives: `feed(data)` takes the pieces, and
+--- `on_event(ev)` is called for every event on a line that has ended. A line cut in two by the
+--- pipe is one line; what has no line break yet is not read. The same reading as the VS Code
+--- extension's (vscode/src/login.js); tests/rules/login_events.json holds the cases.
+local function reader(on_event)
+  local buf = ""
+  return function(data)
+    if not data or data == "" then return end
+    buf = buf .. data
+    while true do
+      local nl = buf:find("\n", 1, true)
+      if not nl then break end
+      local line = buf:sub(1, nl - 1)
+      buf = buf:sub(nl + 1)
+      for _, ev in ipairs(events_of(line)) do on_event(ev) end
+    end
+  end
+end
+M._reader = reader
+
+--- A server's address as the person typed it, fit to be one argument of `lembas login`: one
+--- word, and never something the program would read as an option. The address, or nil.
+function M.address(text)
+  local s = type(text) == "string" and vim.trim(text) or ""
+  if s == "" or #s > 2048 or s:find("[%s%c]") or s:sub(1, 1) == "-" then return nil end
+  return s
+end
+
 local function last_line(text)
   local last = ""
   for line in tostring(text or ""):gmatch("[^\r\n]+") do if line:match("%S") then last = line end end
@@ -50,20 +78,21 @@ function M.current(exe, cb)
     done = true
     vim.schedule(function() cb(v) end)
   end
+  -- Read by lines, as the sign-in itself is: a `done` cut in two by the pipe must not read as
+  -- "not signed in", which would let another sign-in replace this one without the question.
+  local feed = reader(function(ev)
+    -- A sign-in the server no longer takes is begun anew by the CLI: that it asks for a code
+    -- says there was one. It is not gone through with here.
+    if ev.event == "code" and type(ev.instance) == "table" then
+      finish(ev.instance.base_url)
+      kill(proc)
+    elseif ev.event == "done" then finish(ev.base_url)
+    end
+  end)
   local ok
   ok, proc = pcall(vim.system, { exe, "login", "--json" }, {
     text = true,
-    stdout = function(_, data)
-      -- A sign-in the server no longer takes is begun anew by the CLI: that it asks for a code
-      -- says there was one. It is not gone through with here.
-      for _, ev in ipairs(events_of(data)) do
-        if ev.event == "code" and type(ev.instance) == "table" then
-          finish(ev.instance.base_url)
-          kill(proc)
-        elseif ev.event == "done" then finish(ev.base_url)
-        end
-      end
-    end,
+    stdout = function(_, data) feed(data) end,
     timeout = 15000,
   }, function() finish(nil) end)
   if not ok then finish(nil) end
@@ -86,12 +115,11 @@ local function run(exe, address, ca)
   if ca and ca ~= "" then vim.list_extend(argv, { "--ca", vim.fn.expand(ca) }) end
   local me = { cancelled = false }
   local settled = false
-  local buf = ""
   local function on_event(ev)
     if ev.event == "code" then
       local where = type(ev.instance) == "table" and (ev.instance.name or ev.instance.base_url) or address
       local url = ev.verification_uri_complete or ev.verification_uri
-      L()._note(("To sign in to %s, approve the code %s at %s — the page is being opened in your browser. :LLeMbasLoginCancel stops waiting.")
+      L()._note(("To sign in to %s, approve the code %s at %s. The page is opened in your browser where there is one; if none opens, go to that address yourself. :LLeMbasLoginCancel stops waiting.")
         :format(tostring(where), tostring(ev.user_code), tostring(ev.verification_uri)))
       -- Only a web address is handed to the system, whatever the program printed.
       if type(url) == "string" and url:match("^https?://[^%s]+$") and vim.ui.open then pcall(vim.ui.open, url) end
@@ -110,19 +138,10 @@ local function run(exe, address, ca)
       L()._note("Not signed in: " .. L()._say({ message = ev.message, code = ev.code }), "error")
     end
   end
+  local feed = reader(function(ev) vim.schedule(function() on_event(ev) end) end)
   local ok, proc = pcall(vim.system, argv, {
     text = true,
-    stdout = function(_, data)
-      if not data then return end
-      buf = buf .. data
-      while true do
-        local nl = buf:find("\n", 1, true)
-        if not nl then break end
-        local line = buf:sub(1, nl - 1)
-        buf = buf:sub(nl + 1)
-        for _, ev in ipairs(events_of(line)) do vim.schedule(function() on_event(ev) end) end
-      end
-    end,
+    stdout = function(_, data) feed(data) end,
   }, function(res)
     vim.schedule(function()
       if running == me then running = nil end
@@ -150,7 +169,11 @@ function M.login(address, ca)
       if text and text:match("%S") then M.login(vim.trim(text), ca) end
     end)
   end
-  address = vim.trim(address)
+  local typed = address
+  address = M.address(address)
+  if not address then
+    return vim.notify(("LLeMbas: %q is not a server's address: one word, such as ai.example.org, and not an option"):format(vim.trim(typed)), vim.log.levels.WARN)
+  end
   ca = ca or (L().config.login or {}).ca
   M.current(exe, function(now)
     -- The same server again, without a certificate: the CLI reads its login anew and replaces nothing.

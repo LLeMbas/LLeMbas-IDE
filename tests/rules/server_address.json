@@ -1,0 +1,4 @@
+{
+  "ok": ["ai.example.org", "https://ai.example.org", "http://localhost:8000", "https://ai.example.org/base/", "  ai.example.org  ", "[::1]:8000"],
+  "refused": ["", "   ", "-h", "--ca", "--json", "ai.example.org --ca /tmp/x", "ai.example.org\n--ca", "a\tb", "-"]
+}

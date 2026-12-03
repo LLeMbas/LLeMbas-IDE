@@ -2,7 +2,8 @@
 # The Neovim plugin's tests: headless, against the stand-in agent (tests/fake_agent.py) and, when its
 # source is at hand, the LLeMbas CLI itself. Needs nvim 0.10+ and python3.
 #
-#   scripts/test-nvim.sh            both suites
+#   scripts/test-nvim.sh            all of them
+#   scripts/test-nvim.sh rules      the rules both editors keep, against tests/rules/
 #   scripts/test-nvim.sh plugin     the plugin on its own: chat, rewrite, suggestions, sign-in
 #   scripts/test-nvim.sh layout     the bars: top, bottom, tree, right bar, keys, what is remembered
 #
@@ -23,6 +24,10 @@ export TERM=dumb
 
 which="${1:-all}"
 status=0
+if [ "$which" = all ] || [ "$which" = rules ]; then
+  # The rules both editors keep, against the shared cases in tests/rules/.
+  nvim --headless -u NONE -i NONE --cmd "set rtp+=nvim" -l nvim/tests/rules.lua || status=$?
+fi
 if [ "$which" = all ] || [ "$which" = plugin ]; then
   nvim --headless -u NONE -i NONE --cmd "set rtp+=nvim" -l nvim/tests/run.lua || status=$?
 fi

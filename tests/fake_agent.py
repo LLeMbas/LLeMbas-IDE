@@ -113,6 +113,7 @@ completion = [None]  # (client id, Event) of the one completion under way
 complete_lock = threading.Lock()
 rewrites = {}  # Event -> client id
 handles = {}  # handle -> bytes
+deleted = {}  # ids of stored sessions that were deleted
 PREVIOUS = {"id": "ses_prev", "title": "Earlier work", "model": "example/model-a", "updated": 1700000100000, "created": 1700000000000}
 
 
@@ -335,10 +336,17 @@ def prompt(msg, s, text):
     turn = str((((p.get("_meta") or {}).get("lembas") or {}).get("turnId")) or uuid.uuid4())
     done = {"turnId": turn}
     s["working"] = True
+
+    def answer(value):
+        # The turn is over before its answer is on the wire: a request that follows the answer
+        # at once (a compact, a delete) must not find the session still working.
+        s["working"] = False
+        return result(msg, value)
+
     try:
         if text.startswith("/compact"):
             event(sid, {"type": "compacted", "summary": "Compacted 2 turns."})
-            return result(msg, {"stopReason": "end_turn", "_meta": {"lembas": {**done, "command": "compact", "summary": "Compacted 2 turns."}}})
+            return answer({"stopReason": "end_turn", "_meta": {"lembas": {**done, "command": "compact", "summary": "Compacted 2 turns."}}})
         event(sid, {"type": "prompt", "text": text, "turnId": turn})
         event(sid, {"type": "task", "state": "start", "turnId": turn})
         phase(sid, "waiting_for_model", model=s["model"])
@@ -360,11 +368,11 @@ def prompt(msg, s, text):
             phase(sid, "failed", reason=why)
             event(sid, {"type": "task", "state": "end", "turnId": turn})
             event(sid, {"type": "done", "reason": "error"})
-            return result(msg, {"stopReason": "end_turn", "_meta": {"lembas": {**done, "error": {"code": "unreachable", "message": why}}}})
+            return answer({"stopReason": "end_turn", "_meta": {"lembas": {**done, "error": {"code": "unreachable", "message": why}}}})
         phase(sid, None)
         event(sid, {"type": "task", "state": "end", "turnId": turn})
         event(sid, {"type": "done", "reason": "cancelled" if stop == "cancelled" else "stop"})
-        result(msg, {"stopReason": stop, "_meta": {"lembas": done}})
+        answer({"stopReason": stop, "_meta": {"lembas": done}})
     finally:
         s["working"] = False
 
@@ -840,12 +848,12 @@ def handle(msg):
         if not LOGGED_IN:
             return result(msg, {"sessions": []})
         cwd = p.get("cwd") if isinstance(p.get("cwd"), str) and os.path.isabs(p.get("cwd")) else "/"
-        return result(msg, {"sessions": [{**PREVIOUS, "root": cwd}]})
+        return result(msg, {"sessions": [] if deleted.get(PREVIOUS["id"]) else [{**PREVIOUS, "root": cwd}]})
     if method == "_lembas/sessions/resume":
         sid = str(p.get("sessionId") or "").strip()
         if not sid:
             raise Refusal(INVALID_PARAMS, "sessionId is required")
-        if sid != PREVIOUS["id"] and sid not in sessions:
+        if (sid != PREVIOUS["id"] or deleted.get(sid)) and sid not in sessions:
             raise Refusal(INVALID_PARAMS, "no such session")
         if not LOGGED_IN:
             raise Refusal(INVALID_PARAMS, NOT_LOGGED_IN_SESSION)
@@ -858,6 +866,19 @@ def handle(msg):
                        {"id": "call_2", "name": "bash", "args": "{\"command\":\"make\"}", "output": "make: no rule", "isError": True}]},
             {"role": "user", "text": "⏎ the job is done", "turnId": "t2", "machine": True},
             {"role": "assistant", "text": "noted", "reasoning": "", "tools": []}]}))
+    if method == "_lembas/session/delete":
+        # As the CLI answers it (src/acp/agent.ts `deleteSession`): `{deleted}`, false for a session
+        # it does not have; one that works is stopped first; nothing is notified on `serve --stdio`
+        # (`_lembas/session/deleted` goes to the LLeMbas link only).
+        sid = str(p.get("sessionId") or "")
+        s = sessions.pop(sid, None)
+        if s:
+            s["cancel"].set()
+            return result(msg, {"deleted": True})
+        if sid == PREVIOUS["id"] and LOGGED_IN and not deleted.get(sid):
+            deleted[sid] = True
+            return result(msg, {"deleted": True})
+        return result(msg, {"deleted": False})
     if method.startswith("_lembas/") and not HAS_EDITOR and method.split("/")[1] in ("complete", "edit", "models", "editor", "show"):
         if is_request:
             raise Refusal(METHOD_NOT_FOUND, "Method not found: " + method)

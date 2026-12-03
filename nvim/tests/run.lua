@@ -168,10 +168,25 @@ check("busy: the header says what the agent is doing", wait(function() return vi
 type_and_send("one more thing")
 check("busy: a message typed meanwhile is given to the running turn",
   wait(function() local s = last_call("_lembas/steer"); return s and s.text == "one more thing" and s.sessionId == L._state.session end)
-  and has("## You (while working)\n\none more thing"), chat.text())
+  and has("## You (sent while working)\n\none more thing"), chat.text())
 vim.cmd("LLeMbasStop")
 check("stop: the turn ends as stopped", idle() and has("> Stopped."), chat.text())
 check("stop: the cancel names the session", last_call("session/cancel").sessionId == "ses_test")
+
+-- An agent replaced while it works (:LLeMbasNew!) answers into nothing: the turn of the new one
+-- is not ended by the old one's last words.
+type_and_send("SLOW")
+wait(function() return L._state.busy end)
+local old_pid = L._state.conn.proc.pid
+vim.cmd("LLeMbasNew!")
+type_and_send("SLOW")
+wait(function() return L._state.busy and L._state.conn and L._state.conn.proc.pid ~= old_pid end)
+note_pid()
+check("replaced: the old agent is gone", wait(function() return not alive(old_pid) end, 10000))
+vim.wait(300)
+check("replaced: its last answer does not end the new turn", L._state.busy and not has("The turn failed"), chat.text())
+vim.cmd("LLeMbasStop")
+check("replaced: the new turn stops as its own", idle() and has("> Stopped."), chat.text())
 
 -- Mode and model.
 check("mode: the CLI's own modes are offered", vim.deep_equal(L.mode_ids(), { "manual", "edit", "auto", "plan" }), vim.inspect(L.mode_ids()))
@@ -698,6 +713,39 @@ check("autocomplete accept_word: inserts first word and keeps remaining ghost te
   C.accept_word() and vim.api.nvim_buf_get_lines(obuf, 0, 1, false)[1] == "def TWOtail" and ghost(obuf) ~= nil,
   vim.inspect({ vim.api.nvim_buf_get_lines(obuf, 0, 1, false)[1], ghost(obuf) }))
 C.clear()
+
+-- What goes along by itself: other open files only from the project, never one that looks secret.
+local outside_dir = tmp .. "-outside"
+vim.fn.mkdir(outside_dir, "p")
+local open_files = { inside = tmp .. "/helper.py", secret = tmp .. "/.env", outside = outside_dir .. "/far.py" }
+for _, f in pairs(open_files) do
+  vim.fn.writefile({ "X = 1" }, f)
+  vim.fn.bufload(vim.fn.bufadd(f))
+end
+require("llembas.private").ignored(open_files.inside)
+wait(function() return require("llembas.private").ignored(open_files.inside) == false end)
+vim.api.nvim_set_current_win(vim.fn.bufwinid(obuf))
+vim.api.nvim_buf_set_lines(obuf, 0, -1, false, { "def TWO" })
+vim.api.nvim_win_set_cursor(0, { 1, 7 })
+C.request(true)
+wait(function() return ghost(obuf) ~= nil end)
+C.clear()
+req = last_call("_lembas/complete")
+local open_paths = {}
+for _, o in ipairs(req and req.open or {}) do open_paths[o.path] = true end
+check("privacy: a suggestion takes along an open file of the project, not a secret one, not one outside",
+  open_paths[open_files.inside] and not open_paths[open_files.secret] and not open_paths[open_files.outside], vim.inspect(req and req.open))
+local sbuf = vim.fn.bufnr(open_files.secret)
+vim.api.nvim_win_set_buf(0, sbuf)
+local n_before = #calls("_lembas/complete")
+said_msgs = {}
+C.request(true)
+vim.wait(300)
+check("privacy: in a file that looks secret no suggestion is asked for, and that is said",
+  #calls("_lembas/complete") == n_before and was_said("its name says it may hold secrets"), vim.inspect(said_msgs))
+vim.api.nvim_win_set_buf(0, obuf)
+for _, f in pairs(open_files) do pcall(vim.cmd, "bwipeout! " .. vim.fn.bufnr(f)) end
+vim.fn.delete(outside_dir, "rf")
 
 -- :LLeMbasFix sends buffer diagnostics in _meta.lembas.editor.diagnostics.
 local d_ns = vim.api.nvim_create_namespace("test-diag")

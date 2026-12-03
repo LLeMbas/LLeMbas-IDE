@@ -57,6 +57,10 @@ vim.schedule(function()
       require("llembas.store").make_default()
     elseif step == "ai_off" then
       L.ai(false)
+    elseif step == "cd" then
+      -- Another working directory without a restart: what is remembered there holds.
+      vim.cmd("cd " .. vim.fn.fnameescape((assert(vim.env.CD_TO, "CD_TO"))))
+      vim.wait(50)
     end
     layout.remember_widths()
     local s, o = L.settings(), layout.options()

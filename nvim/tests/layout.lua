@@ -696,6 +696,12 @@ local function run()
   r = step(dir_a, "ai_off")
   r = step(dir_a, "look")
   check("remember: AI off is remembered too", r.ai == false, r)
+  r = step(dir_b, "cd", { CD_TO = dir_a })
+  check("remember: after :cd the new directory's choices hold — AI off, its mode, its suggestions",
+    r.ai == false and r.mode == "edit" and r.autocomplete == false, r)
+  r = step(dir_a, "cd", { CD_TO = dir_b })
+  check("remember: and :cd back to a directory with AI on turns it on, with that directory's mode",
+    r.ai == true and r.mode == "plan", r)
   local f = io.open(state_home .. "/nvim/llembas/settings.json")
   local stored = f and vim.json.decode(f:read("*a")) or {}
   if f then f:close() end

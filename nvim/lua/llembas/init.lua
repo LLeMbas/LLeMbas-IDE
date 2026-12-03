@@ -56,10 +56,17 @@ end
 
 --- A version as numbers: `2.0.0-beta.10` is newer than `2.0.0-beta.9`, and `2.0.0` newer than both.
 local function version_key(v)
-  local core, pre = tostring(v or ""):gsub("%+.*$", ""):match("^v?([%d%.]+)%-?(.*)$")
-  if not core then return nil end
+  -- Digits and dots, then perhaps `-` and a pre-release name, then perhaps `+` and build words:
+  -- anything else ("1.2.3junk") is no version. The VS Code extension reads it the same way
+  -- (vscode/src/words.js); tests/rules/versions.json holds the cases both must answer alike.
+  local s = vim.trim(tostring(v == nil and "" or v)):gsub("^v", "", 1):gsub("%+.*$", "", 1)
+  local core, pre = s:match("^(%d[%d%.]*)%-([%w%.%-]+)$")
+  if not core then core, pre = s:match("^(%d[%d%.]*)$"), "" end
+  if not core or core:find("..", 1, true) or core:sub(-1) == "." then return nil end
   local key = {}
-  for n in core:gmatch("%d+") do key[#key + 1] = tonumber(n) end
+  for n in core:gmatch("%d+") do
+    if #key < 3 then key[#key + 1] = tonumber(n) end
+  end
   while #key < 3 do key[#key + 1] = 0 end
   -- A release is above its pre-releases; among those the name (alpha, beta, rc) then the number.
   key[4] = pre == "" and 1 or 0
@@ -95,6 +102,9 @@ local WORDS = {
   client_too_old = "The LLeMbas server needs a newer LLeMbas CLI; update the CLI (lembas update)",
   not_allowed = "The server does not allow that",
   busy = "The server is busy; try again in a moment",
+  -- Said by the editor itself, in one wording wherever it applies.
+  working = "LLeMbas is still working. Stop it first (:LLeMbasStop).",
+  too_old = "This LLeMbas CLI is too old for that. Update it: lembas update",
 }
 local WHOLE = { not_logged_in = true, signed_out = true }
 local SERVER_SAYS = { not_allowed = true, busy = true }
@@ -553,8 +563,8 @@ local function on_plan(p, reply)
   pcall(vim.cmd, "stopinsert")
   local actions = {
     { id = "dismiss", label = "Dismiss" },
-    { id = "approve_edit", label = "Approve (edit mode)" },
-    { id = "approve_manual", label = "Approve (manual mode)" },
+    { id = "approve_edit", label = "Approve: edit without asking" },
+    { id = "approve_manual", label = "Approve: ask before each edit" },
     { id = "revise", label = "Revise with feedback" },
   }
   vim.ui.select(actions, {
@@ -569,11 +579,11 @@ local function on_plan(p, reply)
       return reply({ outcome = "dismissed" })
     end
     if choice.id == "approve_edit" then
-      chat.line(id, "- ✓ plan approved (edit mode)", "LLeMbasToolDone")
+      chat.line(id, "- ✓ plan approved: edits without asking", "LLeMbasToolDone")
       return reply({ outcome = "approve", mode = "edit" })
     end
     if choice.id == "approve_manual" then
-      chat.line(id, "- ✓ plan approved (manual mode)", "LLeMbasToolDone")
+      chat.line(id, "- ✓ plan approved: asks before each edit", "LLeMbasToolDone")
       return reply({ outcome = "approve", mode = "manual" })
     end
     vim.ui.input({ prompt = "Plan revision feedback: " }, function(fb)
@@ -618,8 +628,11 @@ local function stopped(code, stderr, signal)
   status()
 end
 
---- The command that starts the agent: as set; a bare `lembas` that is not on this editor's PATH is
---- looked for where the CLI's installer puts it. Returns the command, or nil and why.
+--- The command that starts the agent, as a list: `cmd` as set; a bare `lembas` that is not on
+--- this editor's PATH is looked for where the CLI's installer puts it (`~/.local/bin`). Returns
+--- the command, or nil and why. This is the one place that decides whether the LLeMbas CLI is
+--- installed: `require("llembas").cli()` is what a configuration asks (LLeMbas IDE does), and
+--- the IDE's launcher keeps the same rule in shell (scripts/test-ide.sh holds the two together).
 local function agent_command()
   local cmd = vim.list_slice(M.config.cmd)
   local exe = cmd[1]
@@ -850,12 +863,15 @@ local function send(blocks, shown, meta)
   status()
   ensure(function(ok)
     if not ok then S.busy = false; status(); return end
-    S.conn:request("session/prompt", { sessionId = S.session, prompt = blocks, _meta = meta }, function(err, r)
+    local conn = S.conn
+    conn:request("session/prompt", { sessionId = S.session, prompt = blocks, _meta = meta }, function(err, r)
+      -- An agent that was replaced meanwhile (a new session, a restart) answers into nothing:
+      -- the turn that may be running now is its successor's, and is not ended by this.
+      if S.conn ~= conn then return end
       S.busy = false
       S.progress = nil
       if err then
-        -- An agent that stopped has said so itself; anything else is the turn's own failure.
-        if S.conn then note("The turn failed: " .. words(err), "error") end
+        note("The turn failed: " .. words(err), "error")
       else
         local lm = (r and r._meta and r._meta.lembas) or {}
         -- The failure as the answer carries it, unless the event has said it already.
@@ -960,14 +976,14 @@ local function send_typed(text)
   if S.intent ~= "ask" and not text:match("^/") then return send_intent(text) end
   if S.busy then
     if S.conn and S.session and S.caps.steer then
-      chat.section("You (while working)", "LLeMbasUserHeader")
+      chat.section("You (sent while working)", "LLeMbasUserHeader")
       chat.append(text .. "\n")
       S.conn:request("_lembas/steer", { sessionId = S.session, text = text }, function(err)
         if err then note("Not sent to the running turn: " .. words(err), "error") end
       end, 15000)
       return true
     end
-    vim.notify("LLeMbas is still working on the last message (:LLeMbasStop stops it)", vim.log.levels.WARN)
+    vim.notify(WORDS.working, vim.log.levels.WARN)
     return false
   end
   if not S.ai then
@@ -1127,9 +1143,7 @@ function M.edit(first, last, instruction)
   if vim.bo[buf].modified then
     return vim.notify("LLeMbas: save the file first (this LLeMbas CLI edits the file on disk)", vim.log.levels.WARN)
   end
-  if S.busy then
-    return vim.notify("LLeMbas is still working on the last message (:LLeMbasStop stops it)", vim.log.levels.WARN)
-  end
+  if S.busy then return vim.notify(WORDS.working, vim.log.levels.WARN) end
   local blocks = context.selection(buf, first, last)
   blocks[#blocks + 1] = { type = "text", text =
     "Rewrite exactly those lines of that file as asked below. Change nothing outside them unless the request "
@@ -1154,7 +1168,7 @@ function M.generate(instruction)
     return connect(function(ok) if ok then M.generate(instruction) end end)
   end
   if not S.caps.editor then
-    return vim.notify("LLeMbas: this LLeMbas CLI does not support inline generation yet", vim.log.levels.WARN)
+    return vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.WARN)
   end
   local row = vim.api.nvim_win_get_cursor(0)[1]
   require("llembas.diff").generate(buf, row, instruction)
@@ -1201,7 +1215,7 @@ end
 --- A new session; the old one stays in the CLI's store.
 function M.new(force)
   if S.busy and not force then
-    return vim.notify("LLeMbas is working; stop it first (:LLeMbasStop), or :LLeMbasNew! to end the agent", vim.log.levels.WARN)
+    return vim.notify(WORDS.working .. " :LLeMbasNew! ends the agent instead.", vim.log.levels.WARN)
   end
   S.busy = false
   local conn = S.conn
@@ -1219,7 +1233,7 @@ function M.new(force)
 end
 
 function M.compact()
-  if S.busy then return vim.notify("LLeMbas is working; wait for the turn to finish", vim.log.levels.WARN) end
+  if S.busy then return vim.notify(WORDS.working, vim.log.levels.WARN) end
   if not S.session or not S.conn then return vim.notify("LLeMbas: no active session to compact", vim.log.levels.INFO) end
   S.conn:request("_lembas/session/compact", { sessionId = S.session }, function(err, r)
     if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
@@ -1344,7 +1358,7 @@ function M.commands()
         pick_cmd(out)
       end, 30000)
     else
-      vim.notify("LLeMbas: this CLI does not list slash commands", vim.log.levels.INFO)
+      vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.INFO)
     end
   end)
 end
@@ -1387,14 +1401,14 @@ end
 
 --- List previous sessions in this project and resume one with its history (`_lembas/sessions/list` & `resume`).
 function M.sessions()
-  if S.busy then return vim.notify("LLeMbas is working; stop it first (:LLeMbasStop)", vim.log.levels.WARN) end
+  if S.busy then return vim.notify(WORDS.working, vim.log.levels.WARN) end
   connect(function(ok)
     if not ok then return end
-    if not S.caps.sessions then return vim.notify("LLeMbas: this LLeMbas CLI cannot list its sessions here yet. Update the CLI.", vim.log.levels.WARN) end
+    if not S.caps.sessions then return vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.WARN) end
     local conn = S.conn
     conn:request("_lembas/sessions/list", { cwd = S.cwd or vim.fn.getcwd(), limit = 40 }, function(err, r)
       if err then
-        if err.code == -32601 then return vim.notify("LLeMbas: this LLeMbas CLI cannot list its sessions here yet. Update the CLI.", vim.log.levels.WARN) end
+        if err.code == -32601 then return vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.WARN) end
         return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR)
       end
       local list = (r and r.sessions) or {}
@@ -1463,7 +1477,7 @@ end
 local function settings(set, cb)
   connect(function(ok)
     if not ok then return end
-    if not S.caps.editor then return vim.notify("LLeMbas: this LLeMbas CLI has no editor settings yet", vim.log.levels.WARN) end
+    if not S.caps.editor then return vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.WARN) end
     S.conn:request("_lembas/editor/settings", set and { set = set } or vim.empty_dict(), function(err, r)
       if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
       cb(r or {})
@@ -1474,7 +1488,7 @@ end
 local function pick(which, cb)
   connect(function(ok)
     if not ok then return end
-    if not S.caps.editor then return vim.notify("LLeMbas: this LLeMbas CLI does not list models yet", vim.log.levels.WARN) end
+    if not S.caps.editor then return vim.notify("LLeMbas: " .. WORDS.too_old, vim.log.levels.WARN) end
     S.conn:request("_lembas/models", vim.empty_dict(), function(err, r)
       if err then return vim.notify("LLeMbas: " .. words(err), vim.log.levels.ERROR) end
       local items = {}
@@ -1581,26 +1595,32 @@ function M._show(p, reply)
   reply({ shown = true })
 end
 
---- Open the file the agent showed last with the system's viewer.
--- What the system's viewer is given: files that are only looked at or listened to. Anything else
--- (a script, a page, a shortcut, a document that can carry macros) is named and left alone.
-local VIEWED = {}
-for _, e in ipairs({ "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "pdf", "mp3", "wav", "ogg", "oga", "flac", "m4a",
-  "mp4", "webm", "mkv", "mov", "glb", "gltf", "obj", "stl", "csv", "tsv", "txt" }) do VIEWED[e] = true end
-
+--- Open the file the agent showed last. Only files that are merely looked at or listened to
+--- (pictures, PDF, sound, video, plain text), and only when the file's first bytes are what its
+--- name says (|llembas.shown|, the rule the VS Code extension keeps too): plain text opens here,
+--- the rest in the system's viewer. Anything else — a script, a page, a shortcut, a document
+--- that can carry macros, a name the bytes do not back — is named and left alone.
 function M.open_shown()
   if not S.shown then return vim.notify("LLeMbas: nothing has been shown yet", vim.log.levels.INFO) end
-  local ext = (S.shown:match("%.([%w]+)$") or ""):lower()
-  if not VIEWED[ext] then
-    return vim.notify("LLeMbas: not opened, since a file of that kind may run: " .. S.shown, vim.log.levels.WARN)
+  local shown = require("llembas.shown")
+  local kind = shown.openable(shown.head(S.shown), S.shown)
+  if not kind then
+    return vim.notify("LLeMbas: not opened. Only pictures, PDF, sound, video and plain text are, and only when the file is what its name says: "
+      .. S.shown, vim.log.levels.WARN)
+  end
+  if kind == "text" then
+    local target = editing_win()
+    if target then
+      return vim.api.nvim_win_call(target, function() pcall(vim.cmd, "keepalt view " .. vim.fn.fnameescape(S.shown)) end)
+    end
   end
   vim.ui.open(S.shown)
 end
 
 local function said(r)
   local a, m = r.autocomplete or {}, r.main or {}
-  vim.notify(("LLeMbas: autocomplete %s%s; main %s"):format(a.model or "not chosen",
-    a.source and (" (" .. a.source .. ")") or "", m.model or "as a session starts"), vim.log.levels.INFO)
+  vim.notify(("LLeMbas: the autocomplete model is %s%s; the chat and rewrite model is %s"):format(a.model or "not chosen",
+    a.source and (" (" .. a.source .. ")") or "", m.model or "the one a session starts on"), vim.log.levels.INFO)
 end
 
 --- The model that writes suggestions. No name: pick from the list. `quick`: for this editor only,
@@ -1627,24 +1647,22 @@ function M.main_model(name)
   pick("main", set)
 end
 
---- Configure autocomplete max tokens & length scope preset interactively or by argument.
+--- How much a suggestion writes: a length, or a number of tokens; picked from a list without an argument.
 function M.autocomplete_tokens(arg)
   local complete = require("llembas.complete")
   local presets = {
-    { id = "auto", tokens = 0, label = "Server default (auto)" },
-    { id = "words", tokens = 24, label = "Few words — ~24 tokens (current expression)" },
-    { id = "line", tokens = 64, label = "Single line — ~64 tokens (finish current line)" },
-    { id = "block", tokens = 256, label = "Function / block — ~256 tokens" },
-    { id = "file", tokens = 2048, label = "Large / full file — ~2048 tokens" },
-    { id = "custom", tokens = nil, label = "Custom max tokens number…" },
+    { id = "auto", tokens = 0, label = "As the server sets it" },
+    { id = "words", tokens = 24, label = "A few words (about 24 tokens)" },
+    { id = "line", tokens = 64, label = "One line (about 64 tokens)" },
+    { id = "block", tokens = 256, label = "A function or block (about 256 tokens)" },
+    { id = "file", tokens = 2048, label = "A long passage (about 2048 tokens)" },
+    { id = "custom", tokens = nil, label = "A number of tokens of your own…" },
   }
   local function apply(length, tokens)
     if length then M.config.complete.length = length end
     M.config.complete.max_tokens = (tokens and tokens > 0) and math.min(4096, math.floor(tokens)) or nil
     complete.reset()
-    vim.notify(("LLeMbas: autocomplete scope=%s, max_tokens=%s"):format(
-      M.config.complete.length or "auto",
-      M.config.complete.max_tokens and tostring(M.config.complete.max_tokens) or "default"), vim.log.levels.INFO)
+    vim.notify("LLeMbas: suggestions: " .. M._length_words(), vim.log.levels.INFO)
   end
   if arg and arg ~= "" then
     local n = tonumber(arg)
@@ -1652,16 +1670,15 @@ function M.autocomplete_tokens(arg)
     for _, p in ipairs(presets) do
       if p.id == arg and p.id ~= "custom" then return apply(p.id, p.tokens) end
     end
-    return vim.notify("LLeMbas: use a number (0..4096) or auto|words|line|block|file", vim.log.levels.WARN)
+    return vim.notify("LLeMbas: a number of tokens (0 to 4096), or one of auto, words, line, block, file", vim.log.levels.WARN)
   end
   vim.ui.select(presets, {
-    prompt = ("LLeMbas autocomplete length (now: %s, %s tokens)"):format(
-      M.config.complete.length or "auto", M.config.complete.max_tokens or "default"),
+    prompt = ("LLeMbas: how much a suggestion writes (now: %s)"):format(M._length_words()),
     format_item = function(p) return p.label end,
   }, function(choice)
     if not choice then return end
     if choice.id == "custom" then
-      return vim.ui.input({ prompt = "Max tokens (0 for server default, up to 4096): " }, function(val)
+      return vim.ui.input({ prompt = "At most how many tokens (0: as the length says; up to 4096): " }, function(val)
         local n = tonumber(val or "")
         if n then apply(nil, n) end
       end)
@@ -1670,25 +1687,32 @@ function M.autocomplete_tokens(arg)
   end)
 end
 
---- Configure custom autocomplete instructions (or "-" to clear).
+--- Your own instructions for suggestions ("-" clears them).
 function M.autocomplete_instructions(arg)
   local function apply(text)
     M.config.complete.instructions = (text == "-" or not text) and "" or vim.trim(text)
     require("llembas.complete").reset()
-    vim.notify("LLeMbas: autocomplete instructions " .. (M.config.complete.instructions ~= "" and ("set: " .. M.config.complete.instructions) or "cleared"), vim.log.levels.INFO)
+    vim.notify("LLeMbas: your instructions for suggestions are " .. (M.config.complete.instructions ~= "" and ("now: " .. M.config.complete.instructions) or "cleared"), vim.log.levels.INFO)
   end
   if arg and arg ~= "" then return apply(arg) end
-  vim.ui.input({ prompt = "Autocomplete instructions (empty or '-' to clear): ", default = M.config.complete.instructions or "" }, function(val)
+  vim.ui.input({ prompt = "Your instructions for suggestions (empty or '-' clears them): ", default = M.config.complete.instructions or "" }, function(val)
     if val ~= nil then apply(val) end
   end)
+end
+
+--- How much a suggestion writes, in words: "one line, at most 64 tokens".
+function M._length_words()
+  local c = M.config.complete
+  local names = { auto = "as the server sets it", words = "a few words", line = "one line", block = "a function or block", file = "a long passage" }
+  local text = names[c.length or "auto"] or tostring(c.length)
+  if c.max_tokens then text = text .. ", at most " .. tostring(c.max_tokens) .. " tokens" end
+  return text
 end
 
 --- Floating status overview card (`:LLeMbasStatus`).
 function M.status_popup()
   ui.setup_highlights()
   local c = M.config.complete
-  local caps = vim.tbl_keys(S.caps)
-  table.sort(caps)
   local lines = {
     "◈ LLeMbas " .. M.version,
     "──────────────────────────────────────────",
@@ -1700,15 +1724,14 @@ function M.status_popup()
     "Mode:          " .. (S.mode or "—"),
     "Model:         " .. (S.model or "—"),
     "Busy:          " .. (S.busy and (S.progress or "working") or "no"),
-    "Usage:         " .. (S.usage and ("↑" .. ui.format_tokens(S.usage.input) .. " ↓" .. ui.format_tokens(S.usage.output)) or "—"),
+    "Tokens:        " .. (S.usage and (ui.format_tokens(S.usage.input) .. " sent, " .. ui.format_tokens(S.usage.output)
+      .. " received (every request of this session added up)") or "—"),
     "",
-    "Autocomplete:  " .. (c.auto and "on" or "off") .. "  (debounce " .. tostring(c.debounce_ms) .. "ms)"
+    "Autocomplete:  " .. (c.auto and "on" or "off") .. "  (after a pause of " .. tostring(c.debounce_ms) .. " ms)"
       .. (require("llembas.complete").why() and ("\n  no suggestions: " .. require("llembas.complete").why()) or ""),
-    "Scope / Cap:   " .. (c.length or "auto") .. " · " .. (c.max_tokens and (tostring(c.max_tokens) .. " tokens") or "server default"),
+    "Length:        " .. M._length_words(),
     "Instructions:  " .. ((c.instructions and c.instructions ~= "") and c.instructions or "(none)"),
-    "Window model:  " .. (c.model or "(account default)"),
-    "",
-    "Capabilities:  " .. (#caps > 0 and table.concat(caps, ", ") or "(not connected yet)"),
+    "Model here only: " .. (c.model or "(none: the one saved in your account)"),
   }
   ui.float("LLeMbas Status", lines, { border = M.config.border })
 end
@@ -1717,11 +1740,11 @@ end
 function M.help()
   ui.setup_highlights()
   local lines = {
-    "◈ LLeMbas IDE — Commands & Keys",
+    "◈ LLeMbas — commands and keys",
     "───────────────────────────────────────────────",
     "Panel:",
     "  :LLeMbas                 Toggle chat panel",
-    "  :LLeMbasNew[!]           New session (! kills hung turn)",
+    "  :LLeMbasNew[!]           New session (! also ends the agent)",
     "  :LLeMbasSessions         Resume a previous session",
     "  :LLeMbasCompact          Compact session context",
     "  :LLeMbasStop             Stop running turn",
@@ -1918,7 +1941,7 @@ function M.choices(id, cb)
   if id == "model" then
     return connect(function(ok)
       if not ok then return cb(nil, S.start_error or "the agent did not start") end
-      if not S.caps.editor then return cb(nil, "this LLeMbas CLI does not list models") end
+      if not S.caps.editor then return cb(nil, WORDS.too_old) end
       S.conn:request("_lembas/models", vim.empty_dict(), function(err, r)
         if err then return cb(nil, words(err)) end
         local out = {}
@@ -2003,6 +2026,7 @@ function M.setup(opts)
   store.enabled = M.config.remember ~= false
   kept = nil
   -- What was switched off here before stays off; what the settings switch off is never switched on.
+  S.auto_set = M.config.complete.auto == true
   local r = remembered()
   if r.ai == false then S.ai = false end
   if r.autocomplete ~= nil and M.config.complete.auto then M.config.complete.auto = r.autocomplete end
@@ -2042,6 +2066,7 @@ M._status = status
 M._state = S -- for the tests
 M._words = WORDS
 M._say = words
+M.cli = agent_command
 M._command = agent_command
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
@@ -2059,7 +2084,46 @@ vim.api.nvim_create_autocmd({ "FileChangedShellPost", "BufReadPost" }, {
 })
 vim.api.nvim_create_autocmd("BufEnter", {
   group = "llembas",
-  callback = function(ev) if vim.bo[ev.buf].buftype == "" then S.last_buf = ev.buf end end,
+  callback = function(ev)
+    if vim.bo[ev.buf].buftype ~= "" then return end
+    S.last_buf = ev.buf
+    -- Whether the project's .gitignore leaves this file out is asked now, so that it is known by
+    -- the time something would send the file's name or a piece of it along (|llembas-privacy|).
+    local name = vim.api.nvim_buf_get_name(ev.buf)
+    local private = require("llembas.private")
+    if name ~= "" and private.inside(name, private.roots()) and not private.looks_secret(name) then private.ignored(name) end
+  end,
+})
+vim.api.nvim_create_autocmd("BufWritePost", {
+  group = "llembas",
+  pattern = ".gitignore",
+  callback = function() require("llembas.private").forget() end,
+})
+-- Another working directory: what is remembered is per directory, so it is read again — the
+-- mode and the effort a session starts with, and LLeMbas and suggestions on or off.
+vim.api.nvim_create_autocmd("DirChanged", {
+  group = "llembas",
+  callback = function()
+    if vim.v.event.scope ~= "global" then return end
+    require("llembas.private").forget()
+    kept = nil
+    local r = remembered()
+    local ai = r.ai ~= false
+    if ai ~= S.ai then
+      S.ai = ai
+      if not ai then
+        pcall(function() require("llembas.complete").dismiss() end)
+        pcall(function() require("llembas.diff").cancel() end)
+        M.restart(true)
+      end
+    end
+    -- What the settings switch off is never switched on.
+    if S.auto_set then
+      local auto = r.autocomplete ~= false
+      if auto ~= (M.config.complete.auto == true) then require("llembas.complete").auto(auto) end
+    end
+    status()
+  end,
 })
 
 return M

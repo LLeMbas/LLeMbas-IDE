@@ -1,0 +1,11 @@
+[
+  { "chunks": ["{\"event\":\"done\",\"base_url\":\"https://ai.example.org\"}\n"], "events": ["done"] },
+  { "chunks": ["{\"event\":\"done\",\"base_", "url\":\"https://ai.example.org\"}\n"], "events": ["done"] },
+  { "chunks": ["{\"event\":\"code\",\"user_code\":\"ABCD\"}\n{\"event\":\"do", "ne\"}\n"], "events": ["code", "done"] },
+  { "chunks": ["{\"event\":\"code\"}\r\n", "{\"event\":\"error\",\"message\":\"no\"}\r\n"], "events": ["code", "error"] },
+  { "chunks": ["not json\n", "{\"event\":\"done\"}\n"], "events": ["done"] },
+  { "chunks": ["{\"no_event\":1}\n[1,2]\n\"text\"\n{\"event\":7}\n"], "events": [] },
+  { "chunks": ["{\"event\":\"done\"}"], "events": [] },
+  { "chunks": ["{\"event\":\"code\"}\n{\"event\":\"done\"}"], "events": ["code"] },
+  { "chunks": ["", "\n", "{\"event\":\"done\"}\n"], "events": ["done"] }
+]

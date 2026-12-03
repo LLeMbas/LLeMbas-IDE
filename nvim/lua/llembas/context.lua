@@ -85,6 +85,10 @@ function M.editor(buf, first, last)
     end
   end
   if #diags > 0 then out.diagnostics = diags end
+  -- The other open files, by name: only files of this project, never one that looks like it
+  -- holds secrets or that the project's .gitignore leaves out (|llembas-privacy|).
+  local private = require("llembas.private")
+  local roots = private.roots()
   local open = {}
   local seen = {}
   if name then seen[name] = true end
@@ -92,7 +96,7 @@ function M.editor(buf, first, last)
     if #open >= 30 then break end
     if b ~= buf and vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == "" then
       local p = vim.api.nvim_buf_get_name(b)
-      if p ~= "" and not seen[p] then
+      if p ~= "" and not seen[p] and private.may_send(p, roots) then
         seen[p] = true
         open[#open + 1] = p
       end

@@ -1,7 +1,7 @@
 if vim.g.loaded_llembas then return end
 vim.g.loaded_llembas = true
 if vim.fn.has("nvim-0.10") == 0 then
-  vim.notify("llembas.nvim needs Neovim 0.10 or newer", vim.log.levels.WARN)
+  vim.notify("LLeMbas needs Neovim 0.10 or newer", vim.log.levels.WARN)
   return
 end
 
@@ -63,7 +63,7 @@ cmd("LLeMbasOpen", function() L().open_shown() end, { desc = "LLeMbas: open the 
 cmd("LLeMbasFiles", function(o) L().files(o.args, o.bang) end,
   { nargs = "?", bang = true, desc = "LLeMbas: search project files and attach @path (! opens file in editor)" })
 cmd("LLeMbasOpenFile", function(o) L().files(o.args, true) end,
-  { nargs = "?", desc = "LLeMbas: open a file from the project index" })
+  { nargs = "?", desc = "LLeMbas: open a file of this project" })
 cmd("LLeMbasCommands", function() L().commands() end, { desc = "LLeMbas: pick a /command or skill" })
 cmd("LLeMbasSessions", function() L().sessions() end, { desc = "LLeMbas: list and resume a previous session" })
 cmd("LLeMbasExplain", function(o) L().explain(o.line1, o.line2) end,

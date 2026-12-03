@@ -2,7 +2,7 @@
 local M = {}
 M.__index = M
 
-local MAX_BUF_BYTES = 64 * 1024 * 1024 -- 64 MB cap against an unbounded unterminated stream
+local MAX_LINE_BYTES = 64 * 1024 * 1024 -- a line that never ends is dropped, not kept
 
 local MAX_ERR_BYTES = 64 * 1024 -- what is kept of the agent's stderr: its end
 M.KILL_AFTER_MS = 5000
@@ -39,19 +39,25 @@ function M.start(cmd, on, opts)
   return self
 end
 
+--- Bytes from the agent. A line longer than the reader keeps is dropped whole: what was read of
+--- it, and the rest of it up to its line break — never a message that merely follows it. The
+--- same reading as the VS Code extension's (vscode/src/rpc.js); tests/rules/rpc_lines.json.
 function M:_feed(data)
-  if #self.buf + #data > MAX_BUF_BYTES then
-    -- Drop oversized unterminated line rather than exhausting editor memory.
-    self.buf = ""
-    return
-  end
   self.buf = self.buf .. data
   while true do
     local nl = self.buf:find("\n", 1, true)
-    if not nl then break end
+    if not nl then
+      if #self.buf > (self.max_line or MAX_LINE_BYTES) then
+        self.buf = ""
+        self.dropping = true -- the rest of that line, when its end comes, is not a message
+      end
+      break
+    end
     local line = self.buf:sub(1, nl - 1)
     self.buf = self.buf:sub(nl + 1)
-    if line:match("%S") then
+    if self.dropping then
+      self.dropping = false
+    elseif line:match("%S") then
       local ok, msg = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
       if ok and type(msg) == "table" then
         vim.schedule(function() self:_message(msg) end)
@@ -76,7 +82,11 @@ function M:_message(msg)
       local ok, e = pcall(self.on.request, msg.method, msg.params or {}, reply)
       if not ok then reply(nil, { code = -32603, message = tostring(e) }) end
     elseif self.on.notify then
-      pcall(self.on.notify, msg.method, msg.params or {})
+      -- A notification has nobody to tell when it fails here: said where the agent's own words are kept.
+      local ok, e = pcall(self.on.notify, msg.method, msg.params or {})
+      if not ok then
+        self.err = (self.err .. "[editor] " .. tostring(msg.method) .. " was not taken in: " .. tostring(e):sub(1, 300) .. "\n"):sub(-MAX_ERR_BYTES)
+      end
     end
   elseif msg.id ~= nil then
     local cb = self.waiting[msg.id]
