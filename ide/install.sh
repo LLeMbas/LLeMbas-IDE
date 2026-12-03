@@ -2,59 +2,25 @@
 # LLeMbas IDE from nothing: a complete Neovim editor with LLeMbas built in, for this user only.
 #
 #   curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/latest/download/install.sh | bash
-#   curl -fsSL <…>/install.sh | bash -s -- --channel beta     # options go after --
+#   curl -fsSL <…>/install.sh | bash -s -- --channel beta     # options go after --; the betas
 #   ide/install.sh --from-checkout                             # from a clone of the repository
 #
-# What it installs, and where (nothing else is written, nothing runs as root):
-#   <prefix>/nvim/                  a pinned Neovim release, its SHA-256 checked (ide/neovim.sha256)
-#   <prefix>/site/pack/llembas/     the IDE's configuration and its plugins, each plugin fetched
-#                                   with git at the one commit ide/plugins.lock names
-#   <prefix>/lib/                   the LLeMbas plugin, this installer, the lock files
-#   ~/.config/llembas-ide/          init.lua, and lua/user/init.lua: yours, never overwritten
-#   ~/.local/bin/llembas-ide        the launcher (NVIM_APPNAME=llembas-ide: your own Neovim
-#                                   configuration in ~/.config/nvim is never read or written)
-#   ~/.local/share/applications/llembas-ide.desktop and an icon (Linux)
-# <prefix> is ${XDG_DATA_HOME:-~/.local/share}/llembas-ide unless --prefix says otherwise.
-#
-# Everything is built in a staging directory and tried there before it replaces what is
-# installed; a failure leaves the previous installation, or nothing, exactly as it was.
-# Running it again updates in place.
-#
-# Options:
-#   --version X        install release X (1.2.3 or v1.2.3) instead of the newest
-#   --channel NAME     stable (default) or beta: which releases "newest" looks at
-#   --prefix DIR       where the IDE itself goes
-#   --from-checkout    install from the repository this script sits in, not from a release
-#   --nvim-bin PATH    use this Neovim (0.10 or newer) instead of downloading the pinned one
-#   --no-cli           do not offer to install the LLeMbas CLI
-#   --no-parsers       do not compile the Treesitter grammars
-#   --yes              ask nothing: yes to the CLI offer
-#   --dry-run          print every action, do nothing
-#
-# Environment:
-#   LLEMBAS_IDE_FORGE          where releases come from (default https://github.com)
-#   LLEMBAS_IDE_SLUG           owner/name there (default LLeMbas/LLeMbas-IDE)
-#   LLEMBAS_IDE_RELEASE_BASE   the releases' download directory, when it is not the forge's own:
-#                              an https:// address, or file:// for a release on this machine
-#   LLEMBAS_IDE_PUBKEY         the ssh-ed25519 key a release's SHA256SUMS.sig must be signed with
-#   LLEMBAS_IDE_GIT_MIRROR     a directory of git repositories named like the plugins' own, to
-#                              fetch from instead of the network; the commit is checked all the same
-#
-# Needs bash, git, curl, tar and sha256sum (or shasum). A C compiler is used when there is one.
-# Linux x86-64 and arm64. macOS is written for and has not been tried.
+# Run it with --help for what it installs and where, the options and the environment. In short:
+# everything goes under ~/.local/share/llembas-ide, ~/.config/llembas-ide and ~/.local/bin, for
+# this user only; nothing runs as root; a failure leaves the previous installation, or nothing.
 set -euo pipefail
 
 FORGE="${LLEMBAS_IDE_FORGE:-https://github.com}"
 FORGE="${FORGE%/}"
 SLUG="${LLEMBAS_IDE_SLUG:-LLeMbas/LLeMbas-IDE}"
-# The key releases are signed with. Empty: releases of LLeMbas IDE are not signed yet, and a
-# release is checked against its own SHA256SUMS only. Set, a release without a good
-# SHA256SUMS.sig (ssh-keygen -Y sign, namespace lembas-release) is refused.
-# The key LLeMbas releases are signed with (the LLeMbas CLI's get.sh checks the same one). Set
-# LLEMBAS_IDE_PUBKEY to another key for a build of your own, or to nothing for an unsigned one.
+# The key LLeMbas releases are signed with (the LLeMbas CLI's get.sh checks the same one): a
+# release without a good SHA256SUMS.sig (ssh-keygen -Y sign, namespace lembas-release) is refused.
+# Set LLEMBAS_IDE_PUBKEY to another key for a build of your own, or to nothing for an unsigned
+# one, which is then checked against its own SHA256SUMS only.
 PUBKEY="${LLEMBAS_IDE_PUBKEY-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDSZO3Byow7R3ZpOH3MCvpPIga2pZBzhfX5wXfNP1cLa}"
 SIGN_NAMESPACE="lembas-release"
-CLI_GET="https://github.com/LLeMbas/LLeMbas-CLI/releases/latest/download/get.sh"
+CLI_SLUG="LLeMbas/LLeMbas-CLI"
+CLI_HOME="https://github.com/LLeMbas/LLeMbas-CLI"
 NVIM_RELEASES="https://github.com/neovim/neovim/releases/download"
 APP="llembas-ide"
 MIN_NVIM="0.10"
@@ -132,8 +98,57 @@ cleanup() {
   exit "$status"
 }
 
+# The help is text of its own, not the comment at the top read back from the file: piped into
+# bash (curl … | bash -s -- --help) there is no file to read it from.
 usage() {
-  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" 2>/dev/null | sed -e '$d' -e 's/^# \{0,1\}//'
+  cat <<'HELP'
+LLeMbas IDE from nothing: a complete Neovim editor with LLeMbas built in, for this user only.
+
+  curl -fsSL <release>/install.sh | bash -s -- --channel beta     # options go after --
+  ide/install.sh --from-checkout                                  # from a clone of the repository
+
+What it installs, and where (nothing else is written, nothing runs as root):
+  <prefix>/nvim/                  a pinned Neovim release, its SHA-256 checked (ide/neovim.sha256)
+  <prefix>/site/pack/llembas/     the IDE's configuration and its plugins, each plugin fetched
+                                  with git at the one commit ide/plugins.lock names
+  <prefix>/lib/                   the LLeMbas plugin, this installer, the lock files
+  ~/.config/llembas-ide/          init.lua, and lua/user/init.lua: yours, never overwritten
+  ~/.local/bin/llembas-ide        the launcher (NVIM_APPNAME=llembas-ide: your own Neovim
+                                  configuration in ~/.config/nvim is never read or written)
+  ~/.local/share/applications/llembas-ide.desktop and an icon (Linux)
+<prefix> is ${XDG_DATA_HOME:-~/.local/share}/llembas-ide unless --prefix says otherwise.
+
+Everything is built in a staging directory and tried there before it replaces what is
+installed; a failure leaves the previous installation, or nothing, exactly as it was.
+Running it again updates in place.
+
+Options:
+  --version X        install release X (1.2.3 or v1.2.3) instead of the newest
+  --channel NAME     stable (default) or beta: which releases "newest" looks at
+  --prefix DIR       where the IDE itself goes
+  --from-checkout    install from the repository this script sits in, not from a release
+  --nvim-bin PATH    use this Neovim (0.10 or newer) instead of downloading the pinned one
+  --no-cli           do not offer to install the LLeMbas CLI
+  --no-parsers       do not compile the Treesitter grammars
+  --yes              ask nothing: yes to the CLI offer
+  --dry-run          print every action, do nothing
+
+Environment:
+  LLEMBAS_IDE_FORGE          where releases come from (default https://github.com)
+  LLEMBAS_IDE_SLUG           owner/name there (default LLeMbas/LLeMbas-IDE)
+  LLEMBAS_IDE_RELEASE_BASE   the releases' download directory, when it is not the forge's own:
+                             an https:// address, or file:// for a release on this machine
+  LLEMBAS_IDE_PUBKEY         the ssh-ed25519 key a release's SHA256SUMS.sig must be signed with
+  LLEMBAS_IDE_GIT_MIRROR     a directory of git repositories named like the plugins' own, to
+                             fetch from instead of the network; the commit is checked all the same
+  LLEMBAS_IDE_CLI_VERSION    the LLeMbas CLI release to offer (2.0.0 or v2.0.0) instead of the
+                             newest of the channel
+  LLEMBAS_IDE_CLI_RELEASE_BASE  the CLI releases' download directory, when it is not the forge's own
+
+Needs bash, git, curl, tar, sha256sum (or shasum) and ssh-keygen (openssh-client: it checks the
+release's signature). A C compiler is used when there is one.
+Linux x86-64 and arm64. macOS is written for and has not been tried.
+HELP
 }
 
 need() {
@@ -190,6 +205,22 @@ git_quiet() {
 # The lines of a lock file that say something.
 lock_lines() { grep -v -E '^[[:space:]]*(#|$)' "$1"; }
 
+# Where the LLeMbas CLI is, or nothing: on PATH, or where its installer puts it. The launcher has
+# this function word for word, and the plugin the same rule in Lua (require("llembas").cli());
+# scripts/test-ide.sh holds the three together.
+find_cli() {
+  command -v lembas 2>/dev/null && return 0
+  [ -x "$HOME/.local/bin/lembas" ] && printf '%s\n' "$HOME/.local/bin/lembas" && return 0
+  return 1
+}
+
+# What was changed in a plugin's directory since its commit was checked out: files edited or
+# deleted, and files added (ignored ones too: Neovim loads whatever lies there). The help tags
+# this installer writes itself are not a change.
+changed_in() {
+  git_quiet -C "$1" status --porcelain --untracked-files=all --ignored 2>/dev/null | grep -v -E '^(\?\?|!!) doc/tags$' || true
+}
+
 # --- which release -----------------------------------------------------------------------------
 
 api_base() {
@@ -198,11 +229,11 @@ api_base() {
 
 # The newest release tag of the channel, by version: vX.Y.Z, and for beta also vX.Y.Z-beta.N
 # (a beta sorts below its own release).
-newest_tag() {
-  local json tags
-  json="$(curl -fsSL --proto '=https' "$(api_base)/repos/$SLUG/releases?per_page=50&limit=50")" || return 1
+newest_tag() { # [owner/name] [channel]: this product's own and the chosen channel unless said
+  local slug="${1:-$SLUG}" channel="${2:-$CHANNEL}" json tags
+  json="$(curl -fsSL --proto '=https' --proto-redir '=https' "$(api_base)/repos/$slug/releases?per_page=50&limit=50")" || return 1
   tags="$(printf '%s' "$json" | tr ',' '\n' | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
-  if [ "$CHANNEL" = beta ]; then
+  if [ "$channel" = beta ]; then
     tags="$(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || true)"
   else
     tags="$(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
@@ -242,7 +273,7 @@ from_release() {
   else
     tag="$(newest_tag)" || die "could not list the releases at $FORGE/$SLUG (network, or a rate limit) — nothing installed"
     if [ -z "$tag" ]; then
-      [ "$CHANNEL" = stable ] && die "there is no stable release of LLeMbas IDE yet — nothing installed. The betas: add --channel beta"
+      [ "$CHANNEL" = stable ] && die "there is no stable release of LLeMbas IDE yet — nothing installed. The betas: add --channel beta (piped: … | bash -s -- --channel beta)"
       die "there is no release at $FORGE/$SLUG — nothing installed"
     fi
   fi
@@ -279,6 +310,8 @@ from_release() {
   top="llembas-ide-$version"
   if tar -tzf "$TMP/$tarball" | grep -v -E "^$top(/|\$)" | grep -q .; then die "$tarball holds files outside $top/ — nothing installed"; fi
   if tar -tzf "$TMP/$tarball" | grep -q -E '(^|/)\.\.(/|$)'; then die "$tarball holds a path with .. — nothing installed"; fi
+  # Files and directories only: a link could point anywhere, and the IDE has none.
+  if tar -tvzf "$TMP/$tarball" | grep -q -E '^[lh]'; then die "$tarball holds a link — nothing installed"; fi
   mkdir "$TMP/payload"
   tar -xzf "$TMP/$tarball" -C "$TMP/payload"
   [ "$(tr -d '[:space:]' <"$TMP/payload/$top/VERSION")" = "$version" ] || die "release $tag carries the files of another version — nothing installed"
@@ -328,12 +361,12 @@ fetch_commit() {
   [ "$(git_quiet -C "$dest" rev-parse HEAD)" = "$commit" ] || die "$url did not give commit $commit — nothing installed"
 }
 
-# An installed plugin is at its pin and nobody changed its files.
+# An installed plugin is at its pin, and no file in it was changed or added.
 at_pin() {
   local dir="$1" commit="$2"
   [ -d "$dir/.git" ] || return 1
   [ "$(git_quiet -C "$dir" rev-parse HEAD 2>/dev/null)" = "$commit" ] || return 1
-  [ -z "$(git_quiet -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ]
+  [ -z "$(changed_in "$dir")" ]
 }
 
 stage_neovim() {
@@ -522,38 +555,73 @@ place_file() {
   mv "$to.tmp.$$" "$to"
 }
 
+# The CLI's own installer (get.sh) from one release of the CLI, checked before it is run: the
+# release's SHA256SUMS must be signed with the release key, and get.sh must be the file it lists.
+# Run in a subshell by install_cli: a failure here ends the check, not the installation.
+checked_cli_installer() { # checked_cli_installer <release's download directory> <directory to keep it in>
+  local base="$1" dir="$2" listed
+  case "$base" in
+    https://* | file:///*) ;;
+    *) die "refusing to download from $base: only https:// (or a local file://) is used" ;;
+  esac
+  mkdir -p "$dir"
+  fetch "$base/SHA256SUMS" "$dir/SHA256SUMS" 2>/dev/null || die "could not download the SHA256SUMS of the LLeMbas CLI's release"
+  if [ -n "$PUBKEY" ]; then fetch "$base/SHA256SUMS.sig" "$dir/SHA256SUMS.sig" 2>/dev/null || rm -f "$dir/SHA256SUMS.sig"; fi
+  check_signature "$dir"
+  fetch "$base/get.sh" "$dir/get.sh" 2>/dev/null || die "could not download the LLeMbas CLI's installer (get.sh)"
+  listed="$(awk -v f=get.sh '$2 == f || $2 == "*" f { print $1 }' "$dir/SHA256SUMS")"
+  [ "$(printf '%s\n' "$listed" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ] || die "the LLeMbas CLI release's SHA256SUMS does not list get.sh exactly once"
+  [ "$listed" = "$(sha256_of "$dir/get.sh")" ] || die "the LLeMbas CLI's installer does not match its release's SHA256SUMS"
+  note "the LLeMbas CLI's installer matches its release"
+}
+
 install_cli() {
-  local channel=stable version="$1"
+  local channel=stable version="$1" at tag base later
   [ "$WITH_CLI" = 1 ] || return 0
-  if command -v lembas >/dev/null 2>&1 || [ -x "$HOME/.local/bin/lembas" ]; then
-    step "leave the LLeMbas CLI alone: it is installed ($(command -v lembas 2>/dev/null || echo "$HOME/.local/bin/lembas"))"
+  if at="$(find_cli)"; then
+    step "leave the LLeMbas CLI alone: it is installed ($at)"
     return 0
   fi
+  later="Later: $APP update offers it again, or see $CLI_HOME"
   # A beta of the IDE goes with a beta of the CLI.
   case "$version" in *-beta.*) channel=beta ;; esac
   if [ "$(uname -s)" != Linux ]; then
-    step "leave the LLeMbas CLI out: its installer is for Linux. See https://github.com/LLeMbas/LLeMbas-CLI"
+    step "leave the LLeMbas CLI out: its installer is for Linux. See $CLI_HOME"
     return 0
   fi
   if [ "$DRY" = 1 ]; then
-    step "offer to install the LLeMbas CLI ($channel) with its own installer: $CLI_GET (it checks the release's signature itself)"
+    step "offer to install the LLeMbas CLI ($channel): its own installer (get.sh) from its newest $channel release at $CLI_HOME, run only once it matches that release's signed SHA256SUMS"
     return 0
   fi
   say ""
   say "The LLeMbas CLI (the lembas command) is the agent the IDE talks to, and it is not installed."
   if ! ask_yes "Install it now with its own installer?"; then
-    note "not installed. Later: curl -fsSL $CLI_GET | LEMBAS_CHANNEL=$channel bash"
+    note "not installed. $later"
     return 0
   fi
-  # Its own installer, whole, then run: it checks the CLI's release signature itself.
-  if ! fetch "$CLI_GET" "$TMP/get.sh"; then
-    warn "could not download the CLI's installer; the IDE is installed and works as an editor. Later: curl -fsSL $CLI_GET | LEMBAS_CHANNEL=$channel bash"
+  # Which release of the CLI: the one named, else the newest of the channel.
+  if [ -n "${LLEMBAS_IDE_CLI_VERSION:-}" ]; then
+    tag="v${LLEMBAS_IDE_CLI_VERSION#v}"
+  else
+    tag="$(newest_tag "$CLI_SLUG" "$channel" 2>/dev/null)" || tag=""
+  fi
+  if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+    warn "could not find a $channel release of the LLeMbas CLI (network, or a rate limit); the IDE is installed and works as an editor. $later"
+    return 0
+  fi
+  base="${LLEMBAS_IDE_CLI_RELEASE_BASE:-$FORGE/$CLI_SLUG/releases/download}"
+  base="${base%/}/$tag"
+  note "LLeMbas CLI ${tag#v}"
+  # Its own installer, from that release, and only after checking it. It then checks the
+  # program it downloads itself.
+  if ! (checked_cli_installer "$base" "$TMP/cli"); then
+    warn "the LLeMbas CLI's installer could not be checked, so it was not run; the IDE is installed and works as an editor. $later"
     return 0
   fi
   if [ "$YES" = 1 ] || ! has_tty; then
-    LEMBAS_CHANNEL="$channel" bash "$TMP/get.sh" --yes || warn "the CLI's installer failed; the IDE itself is installed."
+    LEMBAS_REF="$tag" LEMBAS_CHANNEL="$channel" bash "$TMP/cli/get.sh" --yes || warn "the CLI's installer failed; the IDE itself is installed."
   else
-    LEMBAS_CHANNEL="$channel" bash "$TMP/get.sh" </dev/tty || warn "the CLI's installer failed; the IDE itself is installed."
+    LEMBAS_REF="$tag" LEMBAS_CHANNEL="$channel" bash "$TMP/cli/get.sh" </dev/tty || warn "the CLI's installer failed; the IDE itself is installed."
   fi
 }
 

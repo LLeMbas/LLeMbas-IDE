@@ -5,12 +5,43 @@ local M = {}
 
 M.loaded = false
 
---- Whether the agent's program can be started: `lembas` on PATH or where its installer puts it,
---- or whatever `cmd` was set to.
-function M.has_cli()
+--- The agent's program, or nil: `lembas` on PATH or where its installer puts it, or whatever
+--- `cmd` was set to. The plugin decides (`require("llembas").cli()`): there is one rule for
+--- "is the LLeMbas CLI installed", and the launcher's `doctor` keeps the same one in shell.
+function M.cli()
   local ok, llembas = pcall(require, "llembas")
-  if ok and type(llembas._command) == "function" then return llembas._command() ~= nil end
-  return vim.fn.executable("lembas") == 1
+  if not ok or type(llembas.cli) ~= "function" then return nil end
+  local cmd = llembas.cli()
+  return cmd and cmd[1] or nil
+end
+
+function M.has_cli() return M.cli() ~= nil end
+
+local signed = nil -- true | false once it was looked up; nil before, and when it cannot be told
+
+--- Whether the CLI is signed in to a server: true, false, or nil when that is not known (yet).
+--- Looked up once, on this machine only — where the CLI keeps its sign-ins (`lembas __paths`),
+--- as `llembas-ide doctor` does; no server is asked. `cb()` is called when the answer is in.
+function M.signed_in(cb)
+  if signed ~= nil or M.looking then return signed end
+  local exe = M.cli()
+  if not exe then return nil end
+  M.looking = true
+  local ok = pcall(vim.system, { exe, "__paths" }, { text = true, timeout = 5000 }, function(res)
+    local dir = res.code == 0 and (res.stdout or ""):match("config=([^\r\n]+)") or nil
+    vim.schedule(function()
+      M.looking = false
+      if dir then
+        local f = io.open(dir .. "/lembas.json", "r")
+        local text = f and f:read("*a") or ""
+        if f then f:close() end
+        signed = text:find('"base_url"', 1, true) ~= nil
+      end
+      if cb then cb() end
+    end)
+  end)
+  if not ok then M.looking = false end
+  return nil
 end
 
 --- The layout LLeMbas IDE starts with: all four bars. `lua/user/init.lua` changes it with

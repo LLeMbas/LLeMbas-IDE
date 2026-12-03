@@ -63,7 +63,7 @@ function M.start(opts)
 
   if #M.problems > 0 then
     vim.schedule(function()
-      vim.notify("LLeMbas IDE: " .. #M.problems .. " part(s) did not start. :LLeMbasIdeProblems lists them.", vim.log.levels.WARN)
+      vim.notify("LLeMbas IDE: " .. (#M.problems == 1 and "1 part" or (#M.problems .. " parts")) .. " did not start. :LLeMbasIdeProblems lists them.", vim.log.levels.WARN)
     end)
   end
 end

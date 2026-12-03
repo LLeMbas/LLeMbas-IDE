@@ -39,6 +39,22 @@ has_tty() { [ -r /dev/tty ] && { : </dev/tty; } 2>/dev/null; }
 git_quiet() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 lock_lines() { grep -v -E '^[[:space:]]*(#|$)' "$1"; }
 
+# Where the LLeMbas CLI is, or nothing: on PATH, or where its installer puts it. The installer has
+# this function word for word, and the plugin the same rule in Lua (require("llembas").cli());
+# scripts/test-ide.sh holds the three together.
+find_cli() {
+  command -v lembas 2>/dev/null && return 0
+  [ -x "$HOME/.local/bin/lembas" ] && printf '%s\n' "$HOME/.local/bin/lembas" && return 0
+  return 1
+}
+
+# What was changed in a plugin's directory since its commit was checked out: files edited or
+# deleted, and files added (ignored ones too: Neovim loads whatever lies there). The help tags
+# the installer writes itself are not a change.
+changed_in() {
+  git_quiet -C "$1" status --porcelain --untracked-files=all --ignored 2>/dev/null | grep -v -E '^(\?\?|!!) doc/tags$' || true
+}
+
 # Remove a directory only when it is the IDE's own: its last part is the application's name.
 remove_app_dir() {
   case "$1" in
@@ -96,15 +112,17 @@ doctor() {
 
   say ""
   say "Plugins, each at its pinned commit"
-  if command -v git >/dev/null 2>&1 && [ -f "$LIB/ide/plugins.lock" ]; then
+  if [ ! -f "$LIB/ide/plugins.lock" ]; then
+    bad "the list of pinned plugins ($LIB/ide/plugins.lock) is missing; run the installer again"
+  elif command -v git >/dev/null 2>&1; then
     while read -r name where _url commit rest; do
       dir="$PREFIX/site/pack/llembas/$where/$name"
       if [ ! -d "$dir/.git" ]; then
         bad "$name is missing"
       elif [ "$(git_quiet -C "$dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
         bad "$name is at $(git_quiet -C "$dir" rev-parse --short HEAD 2>/dev/null), not its pin ${commit:0:12}"
-      elif [ -n "$(git_quiet -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-        bad "$name is at its pin but its files were changed"
+      elif [ -n "$(changed_in "$dir")" ]; then
+        bad "$name is at its pin but its files were changed or added to"
       else
         good "$name ${commit:0:12}"
       fi
@@ -122,7 +140,8 @@ doctor() {
   if [ "$have" = "$count" ] && [ "$count" != 0 ]; then
     good "$have Treesitter grammars compiled"
   else
-    off "Treesitter grammars are not compiled: Neovim's bundled ones colour C, Lua, Markdown, Vimscript and help; other languages use plain syntax files. With a C compiler installed, run: $APP update"
+    off "Treesitter grammars are not compiled: Neovim's bundled ones colour C, Lua, Markdown, Vimscript and help;"
+    printf '        %s\n' "other languages use plain syntax files. With a C compiler installed, run: $APP update"
   fi
 
   say ""
@@ -132,11 +151,11 @@ doctor() {
       --cmd 'lua vim.g.llembas_ide_no_session = true; vim.g.llembas_ide_no_dashboard = true' \
       -c 'lua local ok, ide = pcall(require, "llembas_ide"); io.stdout:write(ok and ("problems=" .. #ide.problems .. " " .. table.concat(ide.problems, " | ")) or "problems=all the IDE did not load")' \
       -c 'qa!' 2>&1 || true)"
-    if [ "$(printf '%s' "$out" | tr -d '[:space:]')" = "problems=0" ]; then
-      good "every part of the IDE loads"
-    else
-      bad "the IDE does not start cleanly: ${out#problems=}"
-    fi
+    # As the installer judges the same start: a line of Neovim's own beside it is not a failure.
+    case "$out" in
+      *"problems=0"*) good "every part of the IDE loads" ;;
+      *) bad "the IDE does not start cleanly: ${out#*problems=}" ;;
+    esac
   fi
 
   say ""
@@ -158,6 +177,11 @@ doctor() {
     off "no C compiler: Treesitter grammars cannot be compiled at install"
   fi
   if command -v curl >/dev/null 2>&1; then good "curl"; else off "curl is missing: $APP update cannot download"; fi
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    good "ssh-keygen"
+  else
+    off "ssh-keygen (openssh-client) is missing: $APP update cannot check a release's signature, and stops"
+  fi
   if [ -n "${WAYLAND_DISPLAY:-}" ] && ! command -v wl-copy >/dev/null 2>&1; then
     off "wl-clipboard is missing: the system clipboard is off"
   fi
@@ -168,11 +192,12 @@ doctor() {
 
   say ""
   say "LLeMbas"
-  lembas="$(command -v lembas 2>/dev/null || true)"
+  lembas="$(find_cli || true)"
   if [ -z "$lembas" ]; then
     off "the LLeMbas CLI (lembas) is not installed: chat, asking, rewriting and suggestions are off; the editor works. https://github.com/LLeMbas/LLeMbas-CLI"
   else
     good "LLeMbas CLI $("$lembas" --version 2>/dev/null || echo '(no version)') ($lembas)"
+    command -v lembas >/dev/null 2>&1 || off "$(dirname "$lembas") is not on your PATH: the IDE finds the CLI there all the same; a terminal does not"
     # Where the CLI keeps its sign-ins; it has no command that only says whether there is one.
     paths="$("$lembas" __paths 2>/dev/null || true)"
     index="$(printf '%s\n' "$paths" | sed -n 's/^config=//p')/lembas.json"
@@ -187,11 +212,11 @@ doctor() {
 
   say ""
   if [ "$BAD" -gt 0 ]; then
-    say "$BAD thing(s) are broken. Running the installer again repairs the installation: $APP update"
+    if [ "$BAD" = 1 ]; then say "1 check failed. $APP update installs it again."; else say "$BAD checks failed. $APP update installs it again."; fi
     return 1
   fi
   if [ "$WARNED" -gt 0 ]; then
-    say "The installation is sound; $WARNED note(s) above say what is off."
+    if [ "$WARNED" = 1 ]; then say "The installation is sound; the note above says what is off."; else say "The installation is sound; the $WARNED notes above say what is off."; fi
   else
     say "The installation is sound."
   fi

@@ -3,7 +3,7 @@
 -- each is installed.
 local M = {}
 
--- name (nvim-lspconfig's), the program looked for, what it is for, how its own project says to install it.
+-- name (nvim-lspconfig's), the program looked for, what it is for, one way to install it.
 M.servers = {
   { "lua_ls", "lua-language-server", "Lua", "your package manager, or github.com/LuaLS/lua-language-server releases" },
   { "pyright", "pyright-langserver", "Python", "npm install -g pyright   (or: pipx install pyright)" },

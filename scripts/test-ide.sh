@@ -193,7 +193,7 @@ expect "names the person's own file" "$out" "would create $A/.config/llembas-ide
 expect "names the menu entry" "$out" "would write the menu entry $A/.local/share/applications/llembas-ide.desktop"
 if [ -z "$(find "$A" -mindepth 1 | head -n1)" ]; then ok "writes nothing"; else fail "writes nothing" "$(find "$A" -mindepth 1 | head)"; fi
 out="$(as "$A" bash "$REPO/ide/install.sh" --from-checkout --dry-run 2>&1 || true)"
-expect "with the CLI missing, offers the CLI's own installer" "$out" "offer to install the LLeMbas CLI (beta) with its own installer"
+expect "with the CLI missing, offers the CLI's own installer" "$out" "offer to install the LLeMbas CLI (beta): its own installer (get.sh)"
 out="$(as "$A" bash "$REPO/ide/install.sh" --dry-run --version 9.9.9 2>&1 || true)"
 expect "from a release: names the archive and the checksum check" "$out" "releases/download/v9.9.9/llembas-ide-9.9.9.tar.gz"
 out="$(installer "$A" --from-checkout --prefix relative/dir 2>&1 || true)"
@@ -203,6 +203,13 @@ expect "a --nvim-bin that is not Neovim 0.10 or newer is refused in words" "$out
 out="$(as "$A" bash -c 'cat "$1" | bash -s -- --from-checkout' _ "$REPO/ide/install.sh" 2>&1 || true)"
 expect "piped into bash, --from-checkout is refused in words" "$out" "--from-checkout needs this script run as a file"
 if [ -z "$(find "$A" -mindepth 1 | head -n1)" ]; then ok "refusals write nothing"; else fail "refusals write nothing" "$(find "$A" -mindepth 1 | head)"; fi
+# The help, also when the script comes down a pipe and there is no file to read it from.
+attempt as "$A" bash -c 'cat "$1" | bash -s -- --help' _ "$REPO/ide/install.sh"
+passes "piped into bash, --help ends well"
+expect "…and prints the options" "$OUT" "--channel NAME     stable (default) or beta"
+expect "…and what the script needs, ssh-keygen with it" "$OUT" "ssh-keygen (openssh-client"
+if [ "$(as "$A" bash "$REPO/ide/install.sh" --help 2>&1)" = "$OUT" ]; then ok "the same help as from the file"; else fail "the same help as from the file"; fi
+if [ -z "$(find "$A" -mindepth 1 | head -n1)" ]; then ok "the help writes nothing"; else fail "the help writes nothing" "$(find "$A" -mindepth 1 | head)"; fi
 
 # --- 3. a real install, with the Neovim of this machine and its bundled grammars ---------------
 echo "A real install (the Neovim on this machine: $("$SYSTEM_NVIM" --version | head -n1), bundled grammars)"
@@ -271,6 +278,15 @@ expect "doctor: a plugin whose files were changed is a failure" "$out" "FAIL  co
 out="$(installer "$A" --from-checkout --nvim-bin "$SYSTEM_NVIM" --no-parsers || true)"
 expect "the installer fetches that plugin again" "$out" "fetch conform.nvim from"
 check "and doctor is content" as "$A" "$A/.local/bin/llembas-ide" doctor
+# A file somebody added is loaded by Neovim like any other: it is a change too.
+echo 'vim.g.llembas_ide_test_added = true' >"$P/site/pack/llembas/start/conform.nvim/plugin/added.lua"
+out="$(as "$A" "$A/.local/bin/llembas-ide" doctor 2>&1 || true)"
+expect "doctor: a plugin with a file added to it is a failure" "$out" "FAIL  conform.nvim is at its pin but its files were changed or added to"
+expect "doctor: and says how many checks failed, in words" "$out" "1 check failed. llembas-ide update installs it again."
+out="$(installer "$A" --from-checkout --nvim-bin "$SYSTEM_NVIM" --no-parsers || true)"
+expect "the installer fetches that plugin again too" "$out" "fetch conform.nvim from"
+check "and the added file is gone" test ! -e "$P/site/pack/llembas/start/conform.nvim/plugin/added.lua"
+check "and doctor is content again" as "$A" "$A/.local/bin/llembas-ide" doctor
 
 # --- 5. failing without leaving anything half-done ----------------------------------------------
 echo "Failures"
@@ -320,6 +336,102 @@ expect "the installer leaves an installed CLI alone" "$out" "leave the LLeMbas C
 out="$(EXTRA_PATH="$WORK/cli/bin" as "$A" "$A/.local/bin/llembas-ide" --headless \
   -c 'lua local t, live = require("llembas_ide.llembas").status(); io.stdout:write(t .. " live=" .. tostring(live))' -c 'qa!' 2>&1 || true)"
 expect "the statusline shows LLeMbas and that suggestions are on" "$out" "◈ LLeMbas · suggest on live=true"
+dash='lua local l, d = require("llembas_ide.llembas"), require("llembas_ide.dashboard"); local function notes() local t = {}; for _, r in ipairs(d.content(false)) do t[#t + 1] = r[1] end; return table.concat(t, "|") end; local first = notes(); vim.wait(5000, function() return l.signed_in() ~= nil end, 20); io.stdout:write(first .. " THEN " .. notes())'
+out="$(EXTRA_PATH="$WORK/cli/bin" as "$A" "$A/.local/bin/llembas-ide" --headless -c "$dash" -c 'qa!' 2>&1 || true)"
+expect "the start screen claims nothing before it has looked" "${out%% THEN *}" "LLeMbas: press l to chat, i to sign in."
+expect "the start screen of somebody signed in does not ask for a sign-in" "${out##* THEN }" "LLeMbas is signed in: press l to chat."
+if has "${out##* THEN }" "needs a server and a sign-in"; then fail "and no longer says one is needed" "$out"; else ok "and no longer says one is needed"; fi
+rm -f "$WORK/cli/config/lembas.json"
+out="$(EXTRA_PATH="$WORK/cli/bin" as "$A" "$A/.local/bin/llembas-ide" --headless -c "$dash" -c 'qa!' 2>&1 || true)"
+expect "the start screen of somebody not signed in says what is needed" "${out##* THEN }" "LLeMbas needs a server and a sign-in: press i."
+printf '{ "instances": { "home": { "base_url": "https://llembas.example.org" } } }\n' >"$WORK/cli/config/lembas.json"
+
+# One rule for "is the LLeMbas CLI installed": the installer's and the launcher's shell function,
+# word for word the same, and the plugin's require("llembas").cli(), in the three places a CLI
+# can be: on PATH, in ~/.local/bin without that being on PATH (the state right after a first
+# install), and nowhere.
+rule_installer="$(sed -n '/^find_cli() {$/,/^}$/p' ide/install.sh)"
+rule_launcher="$(sed -n '/^find_cli() {$/,/^}$/p' ide/bin/llembas-ide)"
+if [ -n "$rule_installer" ] && [ "$rule_installer" = "$rule_launcher" ]; then
+  ok "the installer and the launcher find the CLI by the same function, word for word"
+else
+  fail "the installer and the launcher find the CLI by the same function, word for word" "$rule_installer
+---
+$rule_launcher"
+fi
+for where in path home nowhere; do
+  H="$WORK/find-$where"
+  mkdir -p "$H/.local/bin" "$H/xdg"
+  p="$CLEAN_PATH"
+  want=none
+  case "$where" in
+    path)
+      p="$WORK/cli/bin:$CLEAN_PATH"
+      want="$WORK/cli/bin/lembas"
+      ;;
+    home)
+      cp "$WORK/cli/bin/lembas" "$H/.local/bin/lembas"
+      want="$H/.local/bin/lembas"
+      ;;
+  esac
+  by_shell="$(env -i PATH="$p" HOME="$H" bash -c "$rule_installer"'
+find_cli || echo none' 2>&1)"
+  by_plugin="$(env -i PATH="$p" HOME="$H" XDG_STATE_HOME="$H/xdg" XDG_DATA_HOME="$H/xdg" XDG_CACHE_HOME="$H/xdg" XDG_CONFIG_HOME="$H/xdg" TERM=dumb \
+    "$SYSTEM_NVIM" --headless -u NONE -i NONE --cmd "set rtp+=$REPO/nvim" \
+    -c 'lua local c = require("llembas").cli(); io.stdout:write(c and vim.fn.exepath(c[1]) or "none")' -c 'qa!' 2>&1)"
+  if [ "$by_shell" = "$want" ] && [ "$by_plugin" = "$want" ]; then
+    ok "a CLI $where: the scripts and the plugin agree ($want)"
+  else
+    fail "a CLI $where: the scripts and the plugin agree ($want)" "shell: $by_shell
+plugin: $by_plugin"
+  fi
+done
+# The state right after a first install: the CLI in ~/.local/bin, which is not on PATH.
+cp "$WORK/cli/bin/lembas" "$A/.local/bin/lembas"
+out="$(env -i PATH="$CLEAN_PATH" HOME="$A" TERM=dumb LANG=C.UTF-8 "$A/.local/bin/llembas-ide" doctor 2>&1 || true)"
+expect "doctor finds a CLI that is in ~/.local/bin and not on PATH" "$out" "LLeMbas CLI 2.0.0-beta.99 ($A/.local/bin/lembas)"
+expect "doctor: and says that a terminal will not find it" "$out" "$A/.local/bin is not on your PATH"
+out="$(env -i PATH="$CLEAN_PATH" HOME="$A" TERM=dumb LANG=C.UTF-8 "$A/.local/bin/llembas-ide" --headless \
+  -c 'lua local t, live = require("llembas_ide.llembas").status(); io.stdout:write(t .. " live=" .. tostring(live))' -c 'qa!' 2>&1 || true)"
+expect "and so does the IDE: LLeMbas is on, not \"no CLI\"" "$out" "◈ LLeMbas · suggest on live=true"
+rm -f "$A/.local/bin/lembas"
+
+# The CLI's own installer is run only once it matches its release's signed SHA256SUMS. The
+# stand-in installer leaves a mark saying it ran, and with what.
+CLIREL="$WORK/cli-releases"
+mkdir -p "$CLIREL/v2.0.0-beta.99"
+printf '%s\n' '#!/usr/bin/env bash' "echo \"ran ref=\${LEMBAS_REF:-} channel=\${LEMBAS_CHANNEL:-} args=\$*\" >\"$WORK/cli-installer-ran\"" >"$CLIREL/v2.0.0-beta.99/get.sh"
+(cd "$CLIREL/v2.0.0-beta.99" && sha256sum get.sh >SHA256SUMS)
+ssh-keygen -q -t ed25519 -N '' -C cli -f "$WORK/clikey" >/dev/null
+ssh-keygen -q -t ed25519 -N '' -C stranger -f "$WORK/strangerkey" >/dev/null
+cli_install() { # the installer over the installation in A, saying yes to the CLI, against a CLI release
+  as "$A" env LLEMBAS_IDE_CLI_RELEASE_BASE="file://$CLIREL" LLEMBAS_IDE_CLI_VERSION=2.0.0-beta.99 LLEMBAS_IDE_PUBKEY="$(cut -d' ' -f1,2 "$WORK/clikey.pub")" \
+    bash "$REPO/ide/install.sh" --from-checkout --nvim-bin "$SYSTEM_NVIM" --no-parsers --yes 2>&1 || true
+}
+out="$(cli_install)"
+expect "a CLI release that is not signed: its installer is not run" "$out" "the LLeMbas CLI's installer could not be checked, so it was not run"
+check "…really not" test ! -e "$WORK/cli-installer-ran"
+expect "…and the IDE is installed all the same" "$out" "is installed. Start it with: llembas-ide"
+ssh-keygen -Y sign -q -f "$WORK/strangerkey" -n lembas-release "$CLIREL/v2.0.0-beta.99/SHA256SUMS" 2>/dev/null
+out="$(cli_install)"
+expect "a CLI release signed with another key: its installer is not run" "$out" "SHA256SUMS is not signed by the release key"
+check "…really not" test ! -e "$WORK/cli-installer-ran"
+rm -f "$CLIREL/v2.0.0-beta.99/SHA256SUMS.sig"
+ssh-keygen -Y sign -q -f "$WORK/clikey" -n lembas-release "$CLIREL/v2.0.0-beta.99/SHA256SUMS" 2>/dev/null
+echo '# one line more' >>"$CLIREL/v2.0.0-beta.99/get.sh"
+out="$(cli_install)"
+expect "an installer that is not the one the signed list names is not run" "$out" "the LLeMbas CLI's installer does not match its release's SHA256SUMS"
+check "…really not" test ! -e "$WORK/cli-installer-ran"
+sed -i '$d' "$CLIREL/v2.0.0-beta.99/get.sh"
+out="$(cli_install)"
+expect "signed by the release key and matching: the CLI's installer is checked" "$out" "the LLeMbas CLI's installer matches its release"
+if [ "$(cat "$WORK/cli-installer-ran" 2>/dev/null)" = "ran ref=v2.0.0-beta.99 channel=beta args=--yes" ]; then
+  ok "…and run, for that release and its channel"
+else
+  fail "…and run, for that release and its channel" "$(cat "$WORK/cli-installer-ran" 2>&1)
+$out"
+fi
+check "and doctor is still content" as "$A" "$A/.local/bin/llembas-ide" doctor
 
 # --- 7. a release: packaged, checked, installed with the pinned Neovim and compiled grammars ----
 echo "A release"

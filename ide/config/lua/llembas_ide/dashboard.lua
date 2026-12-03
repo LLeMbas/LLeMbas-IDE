@@ -68,8 +68,17 @@ function M.content(welcome)
     note("The LLeMbas CLI is not installed.")
     note("The editor works without it. Press i.")
   else
-    note("LLeMbas needs a server and a sign-in: press i.")
-    note("The editor works without them.")
+    -- Whether there is a sign-in is looked up on this machine once; until it is known, and when
+    -- it cannot be told, nothing is claimed either way.
+    local signed = llembas.signed_in(M.redraw)
+    if signed == true then
+      note("LLeMbas is signed in: press l to chat.")
+    elseif signed == false then
+      note("LLeMbas needs a server and a sign-in: press i.")
+      note("The editor works without them.")
+    else
+      note("LLeMbas: press l to chat, i to sign in.")
+    end
   end
   if welcome then
     row("")
@@ -80,7 +89,7 @@ function M.content(welcome)
   end
   if #ide.problems > 0 then
     row("")
-    note(#ide.problems .. " part(s) did not start: :LLeMbasIdeProblems", "LLeMbasIdeWarn")
+    note((#ide.problems == 1 and "1 part" or (#ide.problems .. " parts")) .. " did not start: :LLeMbasIdeProblems", "LLeMbasIdeWarn")
   end
   return rows
 end
@@ -108,8 +117,17 @@ local function draw(buf, win, welcome)
   end
 end
 
+--- Draw the start screen again where it is shown (its notes changed).
+function M.redraw()
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    local b = vim.api.nvim_win_get_buf(w)
+    if vim.bo[b].filetype == "llembas-ide-dashboard" then draw(b, w, vim.b[b].llembas_ide_welcome == true) end
+  end
+end
+
 function M.open(welcome)
   local buf = vim.api.nvim_create_buf(false, true)
+  vim.b[buf].llembas_ide_welcome = welcome == true
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].swapfile = false

@@ -21,7 +21,9 @@ the IDE.
 curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/latest/download/install.sh | bash
 ```
 
-While LLeMbas IDE is in beta there is no stable release for that to find; ask for the betas:
+While LLeMbas IDE is in beta there is no stable release for that to find; take a beta's own
+installer and ask for the betas (`<version>` from the
+[releases page](https://github.com/LLeMbas/LLeMbas-IDE/releases)):
 
 ```sh
 curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/download/v<version>/install.sh | bash -s -- --channel beta
@@ -32,7 +34,8 @@ From a clone of this repository: `ide/install.sh --from-checkout`.
 Then start it with `llembas-ide` (any arguments go to Neovim: `llembas-ide src/main.c`).
 
 Linux on x86-64 and arm64. macOS is written for and has not been tried. It needs `bash`, `git`,
-`curl`, `tar` and `sha256sum`; nothing runs as root. Good to have: a C compiler (`cc`) for the
+`curl`, `tar`, `sha256sum` and `ssh-keygen` (the `openssh-client` package: it checks the
+release's signature); nothing runs as root. `curl … | bash -s -- --help` prints every option. Good to have: a C compiler (`cc`) for the
 Treesitter grammars, `rg` (ripgrep) for searching in files, a Nerd Font is not needed.
 
 | Option | What it does |
@@ -273,29 +276,29 @@ first one). In an empty prompt `<Tab>` switches ask, rewrite, add; no menu opens
 
 | Keys | In | What it does |
 |---|---|---|
-| `<C-S-A> or <Space>la` | normal, visual | To the chat prompt; the selection, or else the cursor's line, comes along |
+| `<C-S-A> or <Space>la` | normal, visual; the chord also in insert | To the chat prompt; the selection, or else the cursor's line, comes along |
 | `<Space>le` | normal, visual | To the prompt, to have the selection or the line rewritten (shown as changes) |
 | `<Space>lg` | normal, visual | To the prompt, to have new code written at the cursor (shown as changes) |
 | `<Space>lx` | normal, visual | Explain the line or the selection |
 | `<Space>lf` | normal | Fix this file's problems |
 | `<Tab>` | insert, with a suggestion | Accept the suggestion (the grey text); without one, Neovim's own Tab |
 | `<M-Right>` | insert, with a suggestion | Accept one word of the suggestion |
-| `<C-M-a> or <Space>lt` | normal | Suggestions as you type, on and off |
-| `<C-M-m> or <Space>lC` | normal | Choose the model that writes suggestions |
-| `<C-S-P> or <Space>lp` | normal | The LLeMbas menu: every command and every setting |
-| `<C-Tab> or <Space>lm` | normal | Switch the mode |
-| `<C-S-M> or <Space>lM` | normal | Choose the model |
+| `<C-M-a> or <Space>lt` | normal; the chord also in visual, insert | Suggestions as you type, on and off |
+| `<C-M-m> or <Space>lC` | normal; the chord also in visual, insert | Choose the model that writes suggestions |
+| `<C-S-P> or <Space>lp` | normal; the chord also in visual, insert | The LLeMbas menu: every command and every setting |
+| `<C-Tab> or <Space>lm` | normal; the chord also in visual, insert | Switch the mode |
+| `<C-S-M> or <Space>lM` | normal; the chord also in visual, insert | Choose the model |
 | `<Space>lE` | normal | Choose the effort |
-| `<C-S-I> or <Space>lI` | normal | LLeMbas on and off (off: a plain editor, nothing is sent) |
-| `<C-S-G> or <Space>l.` | normal | Stop the running turn |
+| `<C-S-I> or <Space>lI` | normal; the chord also in visual, insert | LLeMbas on and off (off: a plain editor, nothing is sent) |
+| `<C-S-G> or <Space>l.` | normal; the chord also in visual, insert | Stop the running turn |
 | `<C-S-Y> or ga` | a proposed change | Accept the proposed change under the cursor |
 | `<C-S-J> or gr` | a proposed change | Reject the proposed change under the cursor |
 | `]h` | a proposed change | The next proposed change |
 | `[h` | a proposed change | The previous proposed change |
 | `<M-C-S-Y> or gA` | a proposed change | Accept every proposed change in the file |
 | `gR` | a proposed change | Reject every proposed change in the file |
-| `<C-S-E> or <Space>lb` | normal | The file tree, show and hide |
-| `<C-S-D> or <Space>ll` | normal | The chat (the right bar), show and hide |
+| `<C-S-E> or <Space>lb` | normal; the chord also in visual, insert | The file tree, show and hide |
+| `<C-S-D> or <Space>ll` | normal; the chord also in visual, insert | The chat (the right bar), show and hide |
 | `<M-Left>` | normal, insert | To the bar on the left: chat, code, tree |
 | `<M-Right>` | normal, insert | To the bar on the right: tree, code, chat |
 | `<Space>ls` | normal | Earlier conversations |
@@ -432,8 +435,19 @@ settings unless you say otherwise, and touches nothing else.
 - **LLeMbas features** talk to the LLeMbas CLI on your machine, which talks to the LLeMbas server
   you signed in to, and to nothing else. That begins when you use one: open the chat, ask,
   rewrite, or type with suggestions on. Suggestions as you type are on once the CLI is
-  installed and signed in, and send the text around the cursor to your server; `<Space>lt`
-  turns them off, and `complete = { auto = false }` in your settings keeps them off.
+  installed; `<Space>lt` turns them off, and `complete = { auto = false }` in your settings
+  keeps them off.
+- **What a suggestion sends** to your server: the text around the cursor, and pieces of up to
+  six other files you have open. **What a message sends** besides what you typed: the name of
+  the file you are in, the cursor's line, the lines that came along, and the names of the other
+  open files. Other files go along — by name or by text — only when they are **inside the
+  working directory**, and never when they **look like they hold secrets** (`.env`, keys and
+  certificate stores, `credentials*`, `secrets.*`, anything under `.ssh/`, `.gnupg/`, `.aws/`,
+  `.kube/`; the whole list is in `:help llembas-privacy`) or when the project's **`.gitignore`**
+  leaves them out. In a file that looks like it holds secrets no suggestion is asked for at
+  all. The agent itself reads files as a turn needs them, under the CLI's permissions.
+- **The LLeMbas CLI**, when you let the installer install it, comes from its own release: its
+  installer is run only once it matches that release's signed checksums.
 - **A language server** you installed runs locally; what it does on the network is its own.
 - **LLeMbas off** (`Ctrl+Shift+I`, `<Space>lI`) makes it a plain editor: the agent is stopped, no
   suggestion is asked for, the chat is put away, and it stays so in that directory until you

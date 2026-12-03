@@ -143,6 +143,14 @@ function M.llembas_rows()
       local names = {}
       for _, m in ipairs(r.modes) do names[#names + 1] = ({ n = "normal", x = "visual", i = "insert" })[m] or m end
       where = table.concat(names, ", ")
+      -- The chord form is mapped in normal, visual and insert mode, whatever the other form is.
+      if r.chord then
+        local more = {}
+        for _, m in ipairs({ "n", "x", "i" }) do
+          if not vim.tbl_contains(r.modes, m) then more[#more + 1] = ({ n = "normal", x = "visual", i = "insert" })[m] end
+        end
+        if #more > 0 then where = where .. "; the chord also in " .. table.concat(more, ", ") end
+      end
     end
     if #both > 0 then out[#out + 1] = { table.concat(both, " or "), where, r.desc } end
   end
