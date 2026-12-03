@@ -5,7 +5,8 @@ LLeMbas in your editor: a Neovim plugin, and a VS Code / VSCodium extension.
 Both are clients of the [LLeMbas CLI](https://github.com/LLeMbas/LLeMbas-CLI). The CLI is the agent:
 it holds the sign-in to your LLeMbas server, the models, the tools and the permissions. The editor
 starts `lembas serve --stdio` and talks to it over the Agent Client Protocol. Nothing about a server
-or a model is set in the editor.
+or a model is stored in the editor: you can sign in and choose models from it, and it is the CLI
+and your account that keep them.
 
 This is a beta. It needs LLeMbas CLI 2.0.0-beta.16 or newer on the same computer. With an older CLI
 the editor says so once, with how to update it (`lembas update`), and what that CLI lacks is off.
@@ -32,6 +33,15 @@ and never touches a Neovim configuration of your own.
 ```sh
 curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/latest/download/install.sh | bash
 llembas-ide
+```
+
+That line installs the newest **stable** release, and finds nothing as long as every release is a
+beta. For a beta, take the installer of that release and ask for the beta channel (`<version>` is
+a release's version, such as the newest on the
+[releases page](https://github.com/LLeMbas/LLeMbas-IDE/releases)):
+
+```sh
+curl -fsSL https://github.com/LLeMbas/LLeMbas-IDE/releases/download/v<version>/install.sh | bash -s -- --channel beta
 ```
 
 What it installs and where, the keys, how to make it yours, updating, removing and what leaves
@@ -63,7 +73,7 @@ By hand: add the checkout's `nvim` folder to `runtimepath` and run `:helptags <c
 
 | Command | What it does |
 |---|---|
-| `:LLeMbas` | open or close the chat panel (`right`, `left`, `bottom`, or `float`) |
+| `:LLeMbas` | open or close the chat panel (where it opens: `position` in `setup`) |
 | `:'<,'>LLeMbasAsk [question]` | ask about the selected lines; without a question they go with the next message |
 | `:'<,'>LLeMbasExplain` | explain the selected lines |
 | `:'<,'>LLeMbasEdit [instruction]` | rewrite the selected lines as inline hunks (`ga`/`gr`, `gA`/`gR`, `]h`/`[h`) |
@@ -73,19 +83,19 @@ By hand: add the checkout's `nvim` folder to `runtimepath` and run `:helptags <c
 | `:LLeMbasAccept[!]`, `:LLeMbasReject[!]` | accept or reject proposed changes (`!`: all) |
 | `:LLeMbasNextHunk`, `:LLeMbasPrevHunk` | jump between proposed changes (`]h`, `[h`) |
 | `:LLeMbasAutocomplete [on\|off]` | toggle suggestions as you type |
-| `:LLeMbasAutocompleteTokens [N\|auto\|words\|line\|block\|file]` | tune autocomplete max tokens and prediction length preset |
-| `:LLeMbasAutocompleteInstructions [text\|-]` | set or clear custom instructions sent with autocomplete |
+| `:LLeMbasAutocompleteTokens [N\|auto\|words\|line\|block\|file]` | how much a suggestion writes: a length, or at most N tokens |
+| `:LLeMbasAutocompleteInstructions [text\|-]` | your own instructions for suggestions (`-` clears them) |
 | `:LLeMbasAutocompleteModel[!] [model]` | the model that writes suggestions (`!`: this editor only; `-`: back to default) |
 | `:LLeMbasMainModel [model]` | the model for chat and rewriting, saved in your account (`?` shows both) |
 | `:LLeMbasFiles[!] [name]` | find a project file by part of its name and insert `@path` (`!`: open it); asks for the name when none is given |
-| `:LLeMbasOpenFile [query]` | open a file from the project index |
+| `:LLeMbasOpenFile [query]` | open a file of this project, found by part of its name |
 | `:LLeMbasCommands` | pick a session `/command` or skill |
 | `:LLeMbasSessions` | list and resume a previous session with its history |
 | `:LLeMbasCompact` | compact the session context |
 | `:LLeMbasToggleThoughts` | show or hide model thinking |
-| `:LLeMbasOpen` | open the file the agent showed last |
+| `:LLeMbasOpen` | open the file the agent showed last (pictures, PDF, sound, video and plain text only, and only when the file is what its name says) |
 | `:LLeMbasStop` | stop the running turn |
-| `:LLeMbasNew[!]` | start a new session (`!` ends a hung turn) |
+| `:LLeMbasNew[!]` | start a new session (`!` also ends the agent when a turn hangs) |
 | `:LLeMbasMode [mode]` | change the mode (works live mid-turn) |
 | `:LLeMbasModel [model]` | pick or change the session's model |
 | `:LLeMbasLogin [address] [--ca file]` | sign this computer in to a LLeMbas server: shows the code, opens the approval page (`:LLeMbasLoginCancel` stops waiting) |
@@ -125,6 +135,13 @@ In the transcript: `<CR>` / `gf` opens `file:line`, `K` inspects tool output in 
 While typing, `<Tab>` accepts a suggestion, `<M-Right>` accepts the next word, and `<M-\>` triggers one manually; all keys and `LLeMbas*` highlight groups can be customized. `require("llembas").statusline()` provides a compact statusline component.
 Help: `:help llembas`.
 
+**What is sent by itself.** A suggestion sends your server the text around the cursor and pieces
+of up to six other open files; a message names the other open files. Both only for files inside
+the working directory, and never a file that looks like it holds secrets (`.env`, keys,
+credentials) or that the project's `.gitignore` leaves out; in a file that looks secret no
+suggestion is asked for at all. The list, and what never goes: `:help llembas-privacy`. VS Code
+keeps the same rule ([`vscode/README.md`](vscode/README.md), *What is sent*).
+
 ## VS Code and VSCodium
 
 Needs VS Code or VSCodium 1.85 or newer. The extension lives in `vscode/`; it is plain JavaScript
@@ -141,7 +158,8 @@ cards, real GFM tables, code-block Copy/Insert toolbars, collapsible thinking an
 session resume and compaction, `@file` and `/command` popups and shown media; rewrites and
 generation are inline diffs; autocomplete is inline. Every `llembas.*` setting has a field in the
 panel (written to your User or Workspace settings, as you choose), signing in happens in the
-Account view, and nothing asks through a Quick Pick, an input box or a notification. A view reached
+Account view, and nothing asks through a Quick Pick, an input box or a notification that wants an
+answer. A view reached
 from the conversation opens beside it and closes back to it. Commands, keys, and settings:
 [`vscode/README.md`](vscode/README.md).
 
@@ -154,7 +172,10 @@ does not start VS Code.
 
 Both run against the same stand-in agent, `tests/fake_agent.py`, which answers only in the shapes
 the LLeMbas CLI answers in and checks what it is sent as the CLI does; `tests/fake_lembas.py` stands
-in for `lembas login` and `lembas logout`. When the CLI's source is at hand — a `LLeMbas-CLI`
+in for `lembas login` and `lembas logout`. The few rules the two editors each carry a copy of —
+comparing versions, which files are never sent along, reading the sign-in's output, an over-long
+line of the protocol, what may be opened — are checked in both against the same cases,
+[`tests/rules/`](tests/rules/), so that one cannot change without the other. When the CLI's source is at hand — a `LLeMbas-CLI`
 checkout beside this repository, or wherever `LEMBAS_CLI_SOURCE` points, with its dependencies
 installed and `bun` on the `PATH` — both suites also start the CLI itself, with a home of its own
 (`LEMBAS_HOME`), so that it is never signed in and never touches your sessions: the hello, what

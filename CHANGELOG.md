@@ -2,6 +2,106 @@
 
 ## Unreleased
 
+### Privacy: less is sent by itself (both editors)
+
+- **Other open files go along only when they belong to the project and do not look secret.**
+  Until now a suggestion sent your server pieces of up to six other open files, and a message
+  the paths of every open tab, wherever those files were on the disk. Now, in both editors:
+  - only files **inside the project** — the working directory in Neovim, the window's folders in
+    VS Code (with no folder open, nothing of other files);
+  - never a file that **looks like it holds secrets**: `.env` and `.env.*` (not `.env.example`,
+    `.env.sample`, `.env.template`), `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+    `*.keystore`, `*.ppk`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `.netrc`,
+    `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `credentials*`, `secrets.*`,
+    `secret.*`, and anything under `.ssh/`, `.gnupg/`, `.aws/`, `.kube/`, `.docker/`, `.azure/`;
+  - never a file the project's **`.gitignore`** leaves out (git is asked once a file; until it
+    has answered the file is left out).
+- **In a file that looks like it holds secrets no suggestion is asked for at all**, so nothing of
+  it is sent. The editor says so once.
+- The READMEs, `:help llembas-privacy` and the settings' descriptions now say all of what is
+  sent — the text around the cursor, pieces of other open project files, the paths of open
+  project tabs — and what never is. Before, they named the text around the cursor only.
+- What you point at yourself is unchanged: a selection you ask about, a file you name with `@`,
+  the file you are typing in.
+
+### Fixed (LLeMbas IDE)
+
+- **A LLeMbas CLI in `~/.local/bin` that is not on `PATH` is found** — the state right after a
+  first install. The start screen said "not installed", the statusline "no CLI", suggestions
+  were off and every LLeMbas key led to the sign-in page, while the plugin underneath would have
+  worked; `llembas-ide doctor` said the same. There is one rule now, the plugin's
+  (`require("llembas").cli()`), which the IDE, `doctor` and the installer all keep.
+- **The LLeMbas CLI's installer is checked before it is run.** When you say yes to installing
+  the CLI, its installer is taken from the CLI's own release and run only once it matches that
+  release's `SHA256SUMS`, signed with the LLeMbas release key. Before, it was run as downloaded.
+  A beta of the IDE now takes the CLI's newest beta release itself, instead of the stable
+  line's installer.
+- `curl … | bash -s -- --help` prints the help (it printed nothing and failed).
+- The start screen no longer says "LLeMbas needs a server and a sign-in" to somebody who is
+  signed in.
+- `doctor` and an update notice a file **added** to a plugin's directory, not only one that was
+  changed: Neovim loads both. `doctor` no longer fails a sound installation over a stray line
+  of Neovim's own at start, says so when the list of pinned plugins is missing (it said "git is
+  not installed"), and checks for `ssh-keygen`.
+- `ssh-keygen` (openssh-client) is named among what the installer needs: it checks the
+  release's signature, and the installer stops without it.
+- A release archive that holds a link is refused.
+
+### Fixed (VS Code / VSCodium)
+
+- **Signing in to another server, or out, lets go of everything read from the old account**: its
+  model list, this window's own choice of model, the sessions listed. Before, the next session
+  could be started on a model the new server does not have, and the Models view offered the old
+  server's list.
+- **A rewrite holds a file only while it is being written.** Asking for a rewrite and leaving
+  the instruction untyped locked Rewrite and Generate in that file ("a rewrite of this file is
+  still being written") until the window was closed. Asking again now goes to the question that
+  waits.
+- The Mode and model lists are no longer rebuilt with every step of a turn, which could close a
+  list that was open under the pointer.
+- The times in the Sessions view are this computer's, not UTC.
+- Deleting a session that the CLI no longer has reads the list again instead of saying nothing;
+  an agent that did not start is said as that, not as "this CLI cannot delete a session".
+
+### Fixed (Neovim plugin)
+
+- An answer that arrives from an agent that was replaced meanwhile (`:LLeMbasNew!`,
+  `:LLeMbasRestart`) no longer ends the new turn or says "the turn failed: the agent stopped".
+- `:LLeMbasOpen` judges a file by its first bytes and its name, as VS Code does, not by its
+  name alone: a program named `picture.png` is not handed to the system. Plain text opens in
+  the editor.
+- `:LLeMbasLogin` reads the sign-in there is by whole lines, so that a sign-in cut in two on
+  its way can never be read as "not signed in" and replaced without the question; an address
+  that the CLI would read as an option is refused.
+- A line of the protocol longer than the plugin keeps is dropped whole, without losing the
+  message after it.
+- After `:cd`, what is remembered for the new directory holds: the mode and effort a session
+  starts with, LLeMbas and suggestions on or off.
+- A version with something after its number ("1.2.3junk") is no version in Neovim either.
+
+### Changed (texts, both editors)
+
+- One wording for one thing: "LLeMbas is still working. Stop it first." and "This LLeMbas CLI is
+  too old for that. Update it: lembas update" replace eleven different sentences.
+- Plain words for the CLI's own: *Open a File of This Project* (was "from Project Index"), **Send
+  now** while LLeMbas works (was "Steer"), **Approve: edit without asking** / **Approve: ask
+  before each edit** on a plan (were "Approve (Edit)" / "(Manual)"), "how much a suggestion
+  writes" with the same five names everywhere (were three sets), "Thinking (1,234 characters)".
+- VS Code's Status view: "Oldest CLI that works", "CLI is too old", "Extension is too old", "Last
+  stop", "Folder"; the "Harness" row is gone. The dot in the chat's header says "Not started:
+  starts when needed" where it said "Ready". `:LLeMbasStatus` in Neovim says "Length", "Model
+  here only", and no longer lists the CLI's capabilities.
+- VS Code: *Choose the Main Model* is gone (it did what *Models* does); the model is called
+  "chat and rewrite" everywhere. *Stop the Agent* is the command's whole name.
+- The plugin's help card and the extension's panel no longer call themselves "LLeMbas IDE": that
+  is the Neovim distribution's name.
+- A message typed while LLeMbas works reads "You (sent while working)" in both editors (VS Code
+  said "[sent while working]", Neovim "You (while working)").
+- "Nothing about a server or a model is *stored* in the editor" where the READMEs said nothing
+  is *set* there: the panel does set them, through the CLI.
+- The root README gives the install line that works while every release is a beta.
+- The IDE's key table says that a chord is mapped in normal, visual and insert mode.
+
 ### Added (Neovim plugin and LLeMbas IDE)
 
 - **Four bars around the code.** LLeMbas IDE starts with them; in the plugin alone one option
