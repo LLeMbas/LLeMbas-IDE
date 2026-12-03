@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.0.0-beta.8] — 2026-12-03
+
 ### Privacy: less is sent by itself (both editors)
 
 - **Other open files go along only when they belong to the project and do not look secret.**
