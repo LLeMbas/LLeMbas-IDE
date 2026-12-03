@@ -23,6 +23,9 @@ const WORDS = {
   client_too_old: 'The LLeMbas server needs a newer LLeMbas CLI; update the CLI (lembas update)',
   not_allowed: 'The server does not allow that',
   busy: 'The server is busy; try again in a moment',
+  // Said by the editor itself, in one wording wherever it applies.
+  working: 'LLeMbas is still working. Stop it first.',
+  too_old: 'This LLeMbas CLI is too old for that. Update it: lembas update',
 };
 const WHOLE = new Set(['not_logged_in', 'signed_out']);
 const SERVER_SAYS = new Set(['not_allowed', 'busy']);
@@ -30,6 +33,9 @@ const PREFIXES = new Set(['unreachable', 'timeout', 'tls_untrusted', 'not_lembas
 
 /** A version as numbers: `2.0.0-beta.10` is newer than `2.0.0-beta.9`, and `2.0.0` newer than both. */
 function versionKey(v) {
+  // Digits and dots, then perhaps `-` and a pre-release name, then perhaps `+` and build words:
+  // anything else ("1.2.3junk") is no version. The Neovim plugin reads it the same way
+  // (nvim/lua/llembas/init.lua); tests/rules/versions.json holds the cases both must answer alike.
   const m = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(String(v === undefined || v === null ? '' : v).trim());
   if (!m) return null;
   const key = m[1].split('.').slice(0, 3).map(Number);

@@ -94,8 +94,7 @@ class Chat extends EventEmitter {
    *           cwd: () => string,
    *           options?: () => { mode?: string, model?: string, showThoughts?: boolean },
    *           hooks?: { readTextFile?: Function, writeTextFile?: Function, showDiffs?: Function,
-   *                     closeDiffs?: Function, showMedia?: Function, showText?: Function,
-   *                     filesChanged?: Function },
+   *                     closeDiffs?: Function, showMedia?: Function, showText?: Function },
    *           now?: () => number }} io
    * Events: `item (item)`, `reset`, `state`, `connected (agent)`, `stopped`, `editDelta (params)`, `stderr (text)`.
    */
@@ -191,11 +190,9 @@ class Chat extends EventEmitter {
     const ready = !!(agent && agent.ready);
     const min = ready ? minClient(agent.info) : '';
     const mine = this.io.version || '';
-    const lembas = (ready && agent.info && agent.info._meta && agent.info._meta.lembas) || {};
     return {
       agent: ready ? 'running' : agent ? 'starting' : this.startError ? 'failed' : 'stopped',
       cliVersion: ready ? agent.version : '',
-      harness: typeof lembas.harness_spec === 'string' ? lembas.harness_spec : '',
       minCli: MIN_CLI,
       tooOld: ready ? agent.tooOld : '',
       minClient: min,
@@ -416,7 +413,7 @@ class Chat extends EventEmitter {
     const trimmed = String(text || '').trim();
     if (!trimmed) return false;
     await this.agent.request('_lembas/steer', { sessionId: this.session, text: trimmed }, WAIT.mode);
-    this.add({ kind: 'user', text: trimmed, label: 'sent while working' });
+    this.add({ kind: 'user', text: trimmed, steered: true });
     return true;
   }
 
@@ -580,16 +577,30 @@ class Chat extends EventEmitter {
   }
 
   /**
-   * Delete a stored session (`_lembas/session/delete`). The one that is open is let go of first.
-   * Resolves `false` where this CLI cannot, or a turn runs in the session to delete.
+   * Delete a stored session (`_lembas/session/delete`). The one that is open is let go of.
+   * Resolves '' when it is deleted, and otherwise why not: `'agent'` (it did not start),
+   * `'too_old'` (this CLI cannot), `'working'` (a turn runs in it), `'gone'` (the CLI has no such
+   * session any more). The CLI answers `{ deleted }`; on `serve --stdio` it sends no
+   * notification about it, so the panel reads its list again.
    */
   async deleteSession(sessionId) {
     const agent = await this.connect(false);
-    if (!agent || !agent.has('delete')) return false;
-    if (sessionId === this.session && this.busy) return false;
-    await agent.request('_lembas/session/delete', { sessionId }, WAIT.quick);
+    if (!agent) return 'agent';
+    if (!agent.has('delete')) return 'too_old';
+    if (sessionId === this.session && this.busy) return 'working';
+    const r = await agent.request('_lembas/session/delete', { sessionId }, WAIT.quick);
     if (this.agent === agent && sessionId === this.session) await this.newSession();
-    return true;
+    return r && r.deleted === false ? 'gone' : '';
+  }
+
+  /**
+   * The account changed (signed in, perhaps to another server, or signed out): what was read
+   * from the old one — its models, the two saved model settings — is let go.
+   */
+  forgetAccount() {
+    this.models = [];
+    this.settings = null;
+    this.emit('state');
   }
 
   /** Read the two saved model settings, or save `set` first (`_lembas/editor/settings`). */
@@ -607,11 +618,6 @@ class Chat extends EventEmitter {
       if (params.sessionId === this.session && params.update) this._onUpdate(params.update);
     } else if (method === '_lembas/edit/delta') {
       this.emit('editDelta', params);
-    } else if (method === '_lembas/session/deleted') {
-      // Deleted on this computer (the terminal's `/delete`): the conversation shown is gone.
-      if (params.sessionId && params.sessionId === this.session && !this.busy) {
-        this.newSession().then(() => this.note('This session was deleted on this computer. The next message starts a new one.'));
-      }
     } else if (method === '_lembas/permission/settled') {
       for (const card of [...this.cards.values()]) {
         if (card.item.toolCallId === params.toolCallId) this._settle(card, 'Answered elsewhere, or no longer waited for.');
@@ -707,7 +713,6 @@ class Chat extends EventEmitter {
       this.said = 'tool';
       if (fresh) this.add(item);
       else this.changed(item);
-      if (item.status === 'completed' && item.files.length && this.hooks.filesChanged) this.hooks.filesChanged(item.files);
     } else if (kind === 'plan') {
       const entries = Array.isArray(u.entries) ? u.entries : [];
       const structured = (u._meta && u._meta.lembas && u._meta.lembas.plan) || null;
@@ -878,7 +883,7 @@ class Chat extends EventEmitter {
     if (outcome === 'approve') {
       const m = modeOrFeedback === 'manual' ? 'manual' : 'edit';
       reply = { outcome: 'approve', mode: m };
-      label = m === 'manual' ? 'Approved (manual mode)' : 'Approved (edit mode)';
+      label = m === 'manual' ? 'Approved: asks before each edit' : 'Approved: edits without asking';
     } else if (outcome === 'revise') {
       const feedback = String(modeOrFeedback || '').trim();
       reply = { outcome: 'revise', feedback };

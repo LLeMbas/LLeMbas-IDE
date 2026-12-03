@@ -113,7 +113,7 @@ function chatHtml(o) {
     "form-action 'none'",
   ].join('; ');
   const brandImg = o.logoUri ? `<img class="brand-logo" src="${o.logoUri}" alt="" width="18" height="18">` : '';
-  const heroImg = o.logoUri ? `<img class="hero-logo" src="${o.logoUri}" alt="LLeMbas IDE" width="44" height="44">` : '';
+  const heroImg = o.logoUri ? `<img class="hero-logo" src="${o.logoUri}" alt="" width="44" height="44">` : '';
 
   const sessions = `<div class="pane-tools">
   <input id="sessions-filter" class="q-input" type="search" placeholder="Filter by title or model" aria-label="Filter the sessions" autocomplete="off" spellcheck="false">
@@ -156,7 +156,7 @@ ${fields.filter((f) => f.view === 'account').map(settingField).join('\n')}
 
   const status = `<dl id="status-list" class="facts" aria-live="polite"></dl>
 <div class="pane-actions">
-  <button id="status-restart" type="button">Restart the agent</button>
+  <button id="status-restart" type="button" title="Stops the agent and starts it again at once. The conversation shown stays; the next message starts a new session.">Restart the agent</button>
   <button id="status-refresh" type="button" class="second">Refresh</button>
 </div>
 <h3 class="group" id="status-problems-h">Problems</h3>
@@ -240,7 +240,7 @@ ${TABS.map((t, i) => tabButton(t, i === 0)).join('\n')}
     <textarea id="prompt" rows="3" placeholder="Ask LLeMbas (@file, /command, Enter sends, Shift+Enter newline)" aria-label="Message to LLeMbas" aria-controls="popup" aria-autocomplete="list"></textarea>
     <div class="send">
       <div class="left-controls">
-        <button id="add-file" type="button" class="second" title="Add a file from the project index (@file)">@ File</button>
+        <button id="add-file" type="button" class="second" title="Add a file of this project (@file)">@ File</button>
         <span id="working" class="working" hidden><span class="pulse-dot" aria-hidden="true"></span><span id="working-text">Working…</span></span>
         <span id="usage" class="usage" hidden></span>
       </div>

@@ -510,7 +510,7 @@ test('the page script keeps the view across a reload, and holds no markup', () =
 
 // ---- what the views draw ------------------------------------------------------------------------
 
-test('Sessions: listed, filtered, resumed, and deleted only after a second answer in the row', () => {
+test('Sessions: listed, filtered, resumed, and deleted only after a second answer in the row', (t) => {
   const posted = [];
   const post = (m) => posted.push(m);
   const ui = { confirm: '' };
@@ -526,10 +526,18 @@ test('Sessions: listed, filtered, resumed, and deleted only after a second answe
   const parent = new Node('div');
   let redrawn = 0;
   const draw = (filter) => page.renderSessions(doc, parent, data, filter, ui, post, () => redrawn++);
+  // A time is this computer's own, as the Neovim plugin shows the same list: two hours east of
+  // Greenwich, a quarter past ten in the evening there is a quarter past midnight here.
+  const zone = process.env.TZ;
+  process.env.TZ = 'Etc/GMT-2';
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
   assert.equal(draw(''), '2 sessions in this folder.');
   assert.deepEqual(parent.children.map((r) => [r.className, r.attrs.role]), [['row', 'listitem'], ['row current', 'listitem']]);
   assert.deepEqual(parent.all().filter((n) => n.className === 'row-title').map((n) => n.textContent), ['Fix the oven <b>', 'ses_b'], 'a title is text, whatever it holds');
-  assert.deepEqual(parent.all().filter((n) => n.className === 'row-detail').map((n) => n.textContent), ['example/model-a · 2023-11-14 22:15', 'open now · example/model-b']);
+  assert.deepEqual(parent.all().filter((n) => n.className === 'row-detail').map((n) => n.textContent), ['example/model-a · 2023-11-15 00:15', 'open now · example/model-b']);
   assert.ok(!parent.all().some((n) => n.tag === 'b'));
   parent.buttons()[0].listeners.click();
   assert.deepEqual(posted.pop(), { type: 'resume', id: 'ses_a' });
@@ -587,7 +595,7 @@ test('Models: the three lists, the one in force marked, and where it is kept', (
   assert.equal(page.modelChoices({ ...data, main: { model: 'gone/model' } }, 'main', {}).options.pop().value, 'gone/model');
   // An older server keeps no settings: said, and the list cannot be used.
   const old = page.modelChoices({ ...data, main: null }, 'main', {});
-  assert.deepEqual([old.disabled, old.words], [true, "This LLeMbas CLI or its server does not keep the editor's model settings yet. Update them."]);
+  assert.deepEqual([old.disabled, old.words], [true, "This LLeMbas CLI or its server does not keep the editor's model settings yet. Update the LLeMbas CLI and the server."]);
   // The conversation's own model: only with a session, and not while a turn runs.
   const none = page.modelChoices(data, 'session', { session: false });
   assert.deepEqual([none.disabled, none.value, none.options[0].label], [true, '', 'No session is open']);
@@ -662,15 +670,14 @@ test('Status: the agent, the program, its version and what it needs, as pairs; w
   for (let i = 0; i < list.children.length; i += 2) facts[list.children[i].textContent] = [list.children[i + 1].textContent, list.children[i + 1].className];
   assert.deepEqual(facts, {
     Agent: ['Running, working on a turn', ''],
-    'Last time': ['The agent stopped (exit 3): <b>error</b>', 'warn'],
+    'Last stop': ['The agent stopped (exit 3): <b>error</b>', 'warn'],
     'LLeMbas CLI': ['lembas → /home/someone/.local/bin/lembas', ''],
     'CLI version': ['2.0.0', ''],
-    'This needs': ['LLeMbas CLI 2.0.0-beta.16 or newer', ''],
-    Harness: ['3.11.0', ''],
+    'Oldest CLI that works': ['LLeMbas CLI 2.0.0-beta.16', ''],
     'Server asks for': ['this extension 1.2.0 or newer', 'warn'],
-    Update: ['This extension (1.0.0) is older than your LLeMbas server asks for.', 'warn'],
+    'Extension is too old': ['This extension (1.0.0) is older than your LLeMbas server asks for.', 'warn'],
     'This extension': ['1.0.0', ''],
-    'Works in': ['/work/project', ''],
+    Folder: ['/work/project', ''],
     'Signed in to': ['https://ai.example.org', ''],
   });
   page.renderStatus(doc, list, { agent: 'failed', startError: 'The LLeMbas CLI was not found.' });
@@ -944,7 +951,7 @@ function memoryAgent(capabilities, answers) {
   };
 }
 
-test('deleting a session: through the agent where the CLI can; the one that is open is let go of; one deleted in the terminal is too', async () => {
+test('deleting a session: through the agent where the CLI can; the one that is open is let go of; why not, when not', async () => {
   const answers = {
     'session/new': { sessionId: 'ses_open', modes: { currentModeId: 'edit', availableModes: [] }, _meta: { lembas: { model: 'example/model-a', mode: 'edit', effort: 'high' } } },
     '_lembas/session/delete': { deleted: true },
@@ -955,41 +962,50 @@ test('deleting a session: through the agent where the CLI can; the one that is o
   assert.equal(chat.state().effort, 'high', "the conversation's effort is told to the page");
   chat.note('something said');
   const said = chat.items.length;
-  assert.equal(await chat.deleteSession('ses_other'), true);
+  assert.equal(await chat.deleteSession('ses_other'), '');
   assert.deepEqual(agent.asked.pop(), ['_lembas/session/delete', { sessionId: 'ses_other' }]);
   assert.equal(chat.session, 'ses_open', 'another session going leaves the open one alone');
   assert.equal(chat.items.length, said);
-  assert.equal(await chat.deleteSession('ses_open'), true);
+  assert.equal(await chat.deleteSession('ses_open'), '');
   assert.equal(chat.session, null);
   assert.deepEqual(chat.items, [], 'its conversation is gone from the panel');
   // While a turn runs in it, it is not deleted.
   await chat.ensureSession();
   chat.busy = true;
   const before = agent.asked.length;
-  assert.equal(await chat.deleteSession('ses_open'), false);
+  assert.equal(await chat.deleteSession('ses_open'), 'working');
   assert.equal(agent.asked.length, before);
   chat.busy = false;
-  // Deleted on this computer, outside the editor.
-  agent.emit('notify', '_lembas/session/deleted', { sessionId: 'ses_elsewhere' });
-  assert.equal(chat.session, 'ses_open');
+  // A session the CLI no longer has: it answers `{ deleted: false }`, and that is told apart.
+  answers['_lembas/session/delete'] = { deleted: false };
+  assert.equal(await chat.deleteSession('ses_gone'), 'gone');
+  // `serve --stdio` sends no `_lembas/session/deleted` (that goes to the LLeMbas link only): one
+  // that came all the same changes nothing here.
   agent.emit('notify', '_lembas/session/deleted', { sessionId: 'ses_open' });
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(chat.session, null);
-  assert.deepEqual(chat.items.map((i) => i.text), ['This session was deleted on this computer. The next message starts a new one.']);
+  assert.equal(chat.session, 'ses_open');
   // A CLI that cannot: said by the answer, and it is not asked.
   const older = memoryAgent([], answers);
   const chat2 = new Chat({ makeAgent: () => older, cwd: () => '/work' });
-  assert.equal(await chat2.deleteSession('ses_other'), false);
+  assert.equal(await chat2.deleteSession('ses_other'), 'too_old');
   assert.deepEqual(older.asked, []);
+  // An agent that does not start is not "a CLI that cannot".
+  const chat3 = new Chat({ makeAgent: () => ({ on() {}, connect: () => Promise.reject(new Error('no such program')), stop() {} }), cwd: () => '/work' });
+  assert.equal(await chat3.deleteSession('ses_other'), 'agent');
+  // The account changes: what was read from the old one is let go.
+  chat.models = [{ id: 'example/model-a' }];
+  chat.settings = { main: { model: 'example/model-a' }, autocomplete: null };
+  chat.forgetAccount();
+  assert.deepEqual([chat.models, chat.settings], [[], null]);
 });
 
 test('what the Status view is told: the agent running, its version, what the server asks for; and its last words once it is gone', async () => {
   const agent = memoryAgent([], {});
   const chat = new Chat({ makeAgent: () => agent, cwd: () => '/work', version: '1.0.0' });
-  assert.deepEqual(chat.status(), { agent: 'stopped', cliVersion: '', harness: '', minCli: chat.status().minCli, tooOld: '', minClient: '', clientTooOld: '', startError: '', lastExit: '', stderr: [], session: false, busy: false });
+  assert.deepEqual(chat.status(), { agent: 'stopped', cliVersion: '', minCli: chat.status().minCli, tooOld: '', minClient: '', clientTooOld: '', startError: '', lastExit: '', stderr: [], session: false, busy: false });
   await chat.connect(true);
   const s = chat.status();
-  assert.deepEqual([s.agent, s.cliVersion, s.harness, s.minClient, s.stderr], ['running', '2.0.0', '3.11.0', '9.0.0', ['warning: the oven is hot']]);
+  assert.deepEqual([s.agent, s.cliVersion, s.minClient, s.stderr], ['running', '2.0.0', '9.0.0', ['warning: the oven is hot']]);
   assert.match(s.clientTooOld, /^This extension \(1\.0\.0\) is older than your LLeMbas server asks for \(9\.0\.0 or newer\)/);
   agent.stderr.push('error: the session store could not be opened');
   agent.emit('exit', { code: 3, last: 'error: the session store could not be opened', started: true });

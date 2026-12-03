@@ -185,7 +185,8 @@
     root.setAttribute('data-id', String(item.id));
     if (item.kind === 'user') {
       var uHead = el(doc, 'div', 'who-row');
-      uHead.appendChild(el(doc, 'span', 'who', 'You'));
+      // A message given to a turn that was running reads as it does in Neovim.
+      uHead.appendChild(el(doc, 'span', 'who', item.steered ? 'You (sent while working)' : 'You'));
       if (item.label) uHead.appendChild(el(doc, 'span', 'badge', '[' + item.label + ']'));
       root.appendChild(uHead);
       var body = el(doc, 'div', 'body');
@@ -204,7 +205,7 @@
         if (uiState && uiState.openDetails) uiState.openDetails[item.id] = !!details.open;
       });
       var txt = String(item.text || '');
-      details.appendChild(el(doc, 'summary', 'thought-summary', 'Thinking · ' + txt.length + ' chars'));
+      details.appendChild(el(doc, 'summary', 'thought-summary', 'Thinking (' + txt.length.toLocaleString('en-US') + ' characters)'));
       details.appendChild(el(doc, 'div', 'text', txt));
       root.appendChild(details);
     } else if (item.kind === 'note') {
@@ -403,10 +404,10 @@
         fb.setAttribute('aria-label', 'Feedback to revise the plan');
         root.appendChild(fb);
         var pRow = el(doc, 'div', 'buttons');
-        pRow.appendChild(button(doc, 'Approve (Edit)', '', function () {
+        pRow.appendChild(button(doc, 'Approve: edit without asking', '', function () {
           post({ type: 'answerPlan', card: item.id, outcome: 'approve', value: 'edit' });
         }));
-        pRow.appendChild(button(doc, 'Approve (Manual)', 'second', function () {
+        pRow.appendChild(button(doc, 'Approve: ask before each edit', 'second', function () {
           post({ type: 'answerPlan', card: item.id, outcome: 'approve', value: 'manual' });
         }));
         pRow.appendChild(button(doc, 'Revise', 'second', function () {
@@ -497,7 +498,12 @@
     var n = Number(ms);
     if (!Number.isFinite(n) || n <= 0) return '';
     var d = new Date(n);
-    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16).replace('T', ' ');
+    if (isNaN(d.getTime())) return '';
+    // This computer's own time, as the Neovim plugin shows the same list.
+    var two = function (v) {
+      return (v < 10 ? '0' : '') + v;
+    };
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
   }
 
   /** Where a setting's value comes from, in words. */
@@ -589,7 +595,7 @@
     var setting = d[kind];
     var win = d.window && typeof d.window[kind] === 'string' ? d.window[kind] : '';
     if (!setting) {
-      return { options: [{ value: '', label: 'Not available' }], value: '', disabled: true, keep: 'account', words: d.loaded ? "This LLeMbas CLI or its server does not keep the editor's model settings yet. Update them." : '' };
+      return { options: [{ value: '', label: 'Not available' }], value: '', disabled: true, keep: 'account', words: d.loaded ? "This LLeMbas CLI or its server does not keep the editor's model settings yet. Update the LLeMbas CLI and the server." : '' };
     }
     var saved = typeof setting.model === 'string' ? setting.model : '';
     var own = saved && setting.source !== 'instance';
@@ -686,16 +692,15 @@
     var words = { running: 'Running', starting: 'Starting…', failed: 'Did not start', stopped: 'Not running: it starts when it is needed' };
     fact('Agent', (words[s.agent] || words.stopped) + (s.agent === 'running' && s.busy ? ', working on a turn' : ''), s.agent === 'failed' ? 'error' : '');
     if (s.startError) fact('Why', String(s.startError), 'error');
-    if (s.lastExit) fact('Last time', String(s.lastExit), 'warn');
+    if (s.lastExit) fact('Last stop', String(s.lastExit), 'warn');
     fact('LLeMbas CLI', String(s.command || 'lembas') + (s.resolved && s.resolved !== s.command ? ' → ' + String(s.resolved) : ''));
     fact('CLI version', s.cliVersion ? String(s.cliVersion) : 'Known once the agent has started');
-    fact('This needs', 'LLeMbas CLI ' + String(s.minCli || '') + ' or newer');
-    if (s.tooOld) fact('Too old', String(s.tooOld), 'warn');
-    if (s.harness) fact('Harness', String(s.harness));
+    fact('Oldest CLI that works', 'LLeMbas CLI ' + String(s.minCli || ''));
+    if (s.tooOld) fact('CLI is too old', String(s.tooOld), 'warn');
     if (s.minClient) fact('Server asks for', 'this extension ' + String(s.minClient) + ' or newer', s.clientTooOld ? 'warn' : '');
-    if (s.clientTooOld) fact('Update', String(s.clientTooOld), 'warn');
+    if (s.clientTooOld) fact('Extension is too old', String(s.clientTooOld), 'warn');
     fact('This extension', String(s.extension || ''));
-    fact('Works in', String(s.cwd || ''));
+    fact('Folder', String(s.cwd || ''));
     if (s.checked) fact('Signed in to', s.server ? String(s.server) : 'No server');
   }
 
@@ -1020,6 +1025,15 @@
   }
 
   function fill(select, options, current, placeholder) {
+    // Built again only when what it offers or shows changed: a state message comes with every
+    // step of a turn, and a list that is open under the pointer must not be emptied under it.
+    var sig = JSON.stringify([options.map(function (o) { return [o.id, o.name]; }), current || '', placeholder || '']);
+    if (select._filled === sig) {
+      // A choice that was not taken goes back to what is in force.
+      if (select.value !== (current || '')) select.value = current || '';
+      return;
+    }
+    select._filled = sig;
     while (select.firstChild) select.removeChild(select.firstChild);
     var seen = false;
     options.forEach(function (o) {
@@ -1072,13 +1086,14 @@
     if (modelName) modelName.textContent = s.model ? String(s.model).split('/').pop() : 'Model';
     $('model-open').setAttribute('title', (s.model ? 'Model: ' + s.model + '. ' : '') + 'Models, beside the conversation');
     if (stopBtn) stopBtn.hidden = !s.busy;
-    send.textContent = s.busy ? (s.canSteer ? 'Steer' : 'Stop') : 'Send';
+    send.textContent = s.busy ? (s.canSteer ? 'Send now' : 'Stop') : 'Send';
+    send.setAttribute('title', s.busy && s.canSteer ? 'Reaches LLeMbas while it works' : '');
     if (working) working.hidden = !s.busy;
     if (workingText) workingText.textContent = s.progress || 'Working…';
     if (connDot) {
       connDot.className = 'dot' + (s.busy ? ' is-busy' : s.connected ? ' is-ok' : '');
-      connDot.setAttribute('title', s.busy ? 'Working' : s.connected ? 'Connected' : 'Ready');
-      connDot.setAttribute('aria-label', 'Agent: ' + (s.busy ? 'working' : s.connected ? 'connected' : 'starts when needed'));
+      connDot.setAttribute('title', s.busy ? 'Working' : s.connected ? 'Connected' : 'Not started: starts when needed');
+      connDot.setAttribute('aria-label', 'Agent: ' + (s.busy ? 'working' : s.connected ? 'connected' : 'not started: starts when needed'));
     }
     if (modeDot) {
       var mCls = String(s.mode || '').replace(/[^a-z]/g, '');
@@ -1089,6 +1104,7 @@
     if (usageEl) {
       if (s.usage && (s.usage.input || s.usage.output)) {
         usageEl.textContent = '↑' + formatTokens(s.usage.input) + ' ↓' + formatTokens(s.usage.output);
+        usageEl.setAttribute('title', 'Tokens sent / received in this session, every request added up');
         usageEl.hidden = false;
       } else {
         usageEl.hidden = true;
@@ -1302,8 +1318,7 @@
     while (t && t !== log) {
       if (t.getAttribute && t.getAttribute('data-href')) return post({ type: 'openLink', href: t.getAttribute('data-href') });
       if (t.getAttribute && t.getAttribute('data-file')) {
-        var lineAttr = t.getAttribute('data-line');
-        return post({ type: 'openFile', path: t.getAttribute('data-file'), line: lineAttr ? Number(lineAttr) : undefined });
+        return post({ type: 'openFile', path: t.getAttribute('data-file') });
       }
       if (t.tagName === 'CODE' && (!t.parentNode || t.parentNode.tagName !== 'PRE')) {
         var raw = (t.textContent || '').trim();
@@ -1423,6 +1438,14 @@
   // ---- models -----------------------------------------------------------------------------
 
   function fillChoices(select, choice) {
+    select.disabled = !!choice.disabled;
+    // Built again only when what it offers or shows changed (see `fill`).
+    var sig = JSON.stringify([choice.options, choice.value]);
+    if (select._filled === sig) {
+      if (select.value !== choice.value) select.value = choice.value;
+      return;
+    }
+    select._filled = sig;
     var focused = doc.activeElement === select;
     while (select.firstChild) select.removeChild(select.firstChild);
     choice.options.forEach(function (o) {
@@ -1446,7 +1469,7 @@
     var d = data.models || {};
     var status = $('models-status');
     status.className = 'pane-status' + (d.error ? ' error' : '');
-    status.textContent = d.loading ? 'Asking your server for its models…' : d.error ? String(d.error) : d.loaded ? (d.models || []).length + ' models from your server.' : '';
+    status.textContent = d.loading ? 'Asking your server for its models…' : d.error ? String(d.error) : d.loaded ? (d.models || []).length + ((d.models || []).length === 1 ? ' model' : ' models') + ' from your server.' : '';
     ['session', 'main', 'autocomplete'].forEach(function (kind) {
       var choice = modelChoices(d, kind, state);
       fillChoices($('m-' + kind), choice);
@@ -1457,7 +1480,7 @@
         keepSel.disabled = !!choice.disabled;
       }
     });
-    $('models-effort').textContent = state.session && state.effort ? "This conversation's effort: " + state.effort + ' (set by the model and the CLI).' : '';
+    $('models-effort').textContent = state.session && state.effort ? 'How hard the model thinks in this conversation: ' + state.effort + '. It cannot be changed from the editor.' : '';
     var ac = modelChoices(d, 'autocomplete', state);
     $('ac-model-line').textContent = 'Autocomplete model: ' + (d.loaded ? (ac.words || 'not available').replace(/^Now: /, '') : 'not read yet.');
   }
@@ -1664,19 +1687,10 @@
       // A command of the editor's: the panel opens where the command belongs.
       var view = String(m.view || 'chat');
       if (typeof m.address === 'string') $('account-address').value = m.address.slice(0, 2048);
-      if (view === 'chat') go(nav.split && m.keepBeside ? { type: 'noop' } : { type: 'tab', view: 'chat' }, typeof m.focus === 'string' ? m.focus : m.focus !== false);
+      if (view === 'chat') go({ type: 'tab', view: 'chat' }, typeof m.focus === 'string' ? m.focus : m.focus !== false);
       else go(m.beside ? { type: 'beside', view: view, reload: true } : { type: 'tab', view: view, reload: true }, typeof m.focus === 'string' ? m.focus : m.focus !== false);
     } else if (m.type === 'attached') showAttached(m.label);
-    else if (m.type === 'focus') {
-      if (nav.view !== 'chat') go({ type: 'tab', view: 'chat' });
-      prompt.focus();
-    } else if (m.type === 'insertText' && typeof m.text === 'string') {
-      var cur = prompt.value;
-      prompt.value = cur && !/\s$/.test(cur) ? cur + ' ' + m.text : cur + m.text;
-      autoRows();
-      keep();
-      prompt.focus();
-    } else if (m.type === 'addFile') addFileHere();
+    else if (m.type === 'addFile') addFileHere();
     else if (m.type === 'files' && searchFor[m.seq] === 'sheet') {
       filesState.items = (Array.isArray(m.files) ? m.files : []).slice(0, 40).filter(function (f) {
         return f && typeof f.path === 'string' && f.kind !== 'dir';

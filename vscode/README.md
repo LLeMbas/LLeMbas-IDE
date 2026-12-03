@@ -9,7 +9,9 @@ input box, a notification that wants an answer, or the editor's Settings page.
 The extension is a client of the [LLeMbas CLI](https://github.com/LLeMbas/LLeMbas-CLI). The CLI is
 the agent: it holds the sign-in to your LLeMbas server, the models, the tools and the permissions.
 The extension starts `lembas serve --stdio` and talks to it over the Agent Client Protocol. Nothing
-about a server or a model is set in the editor, only which command starts the CLI.
+about a server or a model is stored in the editor: the panel signs in and chooses models through
+the CLI, which keeps the sign-in, and your account, which keeps the models. The editor's own
+settings are which command starts the CLI and how the panel and the suggestions behave.
 
 ## What you need
 
@@ -58,8 +60,8 @@ one you find again after closing the panel or reloading the window, with what yo
   set up (*Models*, *Settings*, *Sign In*, *Status*). The **Chat** tab is the way back.
 - **Anything reached from the conversation opens beside it** — the model button and **History** in
   the chat's header, a note's *Sign in* or *Status* button, and the commands that are about the
-  conversation in progress (*Resume a Previous Session*, *Choose This Session's Model*, *Open File
-  from Project Index*). The conversation stays where it is: the view takes the lower half of the
+  conversation in progress (*Resume a Previous Session*, *Choose This Session's Model*, *Open a File
+  of This Project*). The conversation stays where it is: the view takes the lower half of the
   panel, or the right half when the panel is 640 px wide or more. **Esc** or **Close** puts it away
   and gives the keyboard back to where it was; the composer's text and the place you had scrolled
   to are untouched.
@@ -69,11 +71,12 @@ the **Chat** tab; it does not pull you away from what you are doing.
 
 **Chat.** The header shows the connection status, the session's title, the mode (switchable live
 mid-turn), the session's model (a button: the models open beside the conversation), **Compact**,
-**History** and **New**. Enter sends (or steers mid-run), Shift+Enter starts a new line, `@`
+**History** and **New**. Enter sends (while LLeMbas works the button reads **Send now**: the
+message reaches it mid-turn), Shift+Enter starts a new line, `@`
 searches project files and folders, and `/` completes slash commands and skills. Approval cards
 open edited files in the diff view first; question cards support single/multi-select, recommended
-markers, custom answers, and skip; plan cards render formatted Markdown with Approve (Edit/Manual),
-Revise, and Dismiss actions.
+markers, custom answers, and skip; plan cards render formatted Markdown with **Approve: edit without
+asking**, **Approve: ask before each edit**, Revise, and Dismiss.
 
 **Sessions.** The earlier sessions of this folder, with a filter. A press resumes one; **Delete**
 (where the CLI can delete a session) asks again in the row before anything goes.
@@ -173,7 +176,7 @@ last wrote on stderr (kept after it is gone), and **Restart the agent**. The sam
 | LLeMbas: Reject All Proposed Changes in This File | `Ctrl+Alt+Backspace` | while changes are proposed |
 | LLeMbas: Accept / Reject the Proposed Change at the Cursor | | or CodeLenses above each change |
 | LLeMbas: Show the Proposed Changes as a Diff | | |
-| LLeMbas: Open File from Project Index | | a search beside the conversation |
+| LLeMbas: Open a File of This Project | | a search beside the conversation |
 | LLeMbas: Add File to Chat | | an `@` in the composer, with the project's files listed under it |
 | LLeMbas: New Session | | |
 | LLeMbas: Resume a Previous Session | | the Sessions view, beside the conversation |
@@ -181,11 +184,11 @@ last wrote on stderr (kept after it is gone), and **Restart the agent**. The sam
 | LLeMbas: Stop the Running Turn | | |
 | LLeMbas: Choose the Mode | | the keyboard on the mode list of the chat's header |
 | LLeMbas: Choose This Session's Model | | the Models view, beside the conversation |
-| LLeMbas: Models (Autocomplete and Main) | | the Models view; also the status bar item |
-| LLeMbas: Choose the Autocomplete Model / the Main Model | | the Models view, on that list |
+| LLeMbas: Models (Autocomplete, Chat and Rewrite) | | the Models view; also the status bar item |
+| LLeMbas: Choose the Autocomplete Model | | the Models view, on that list |
 | LLeMbas: Settings (in the Panel) | | the Settings view |
 | LLeMbas: Status of the Agent | | the Status view |
-| LLeMbas: Stop the Agent | | starts again when needed |
+| LLeMbas: Stop the Agent | | it starts again when it is needed (**Restart the agent** in Status stops it and starts it at once) |
 | LLeMbas: Sign In / Sign Out | | the Account view; the CLI's one sign-in for this computer |
 
 On macOS the keys use `Cmd` in place of `Ctrl`.
@@ -199,20 +202,57 @@ the editor underneath.
 |---|---|---|
 | `llembas.command` | `lembas` | the LLeMbas CLI, or its full path (User level only) — *Settings* |
 | `llembas.login.caFile` | | the CA file of a server with a private certificate authority, for signing in (User level only) — *Account* |
-| `llembas.chat.sendEditorContext` | on | send active file, cursor, selection, diagnostics and open files — *Settings* |
+| `llembas.chat.sendEditorContext` | on | with each message: the file in front, the cursor, the selection, the problems shown there, and the paths of the other open tabs of this project (see *What is sent*) — *Settings* |
 | `llembas.chat.showThinking` | off | show collapsible model thinking blocks — *Settings* |
 | `llembas.chat.startMode` | | initial mode for a new session (User level only) — *Settings* |
 | `llembas.complete.auto` | on | suggest as you type; off: only on `Alt+\` — *Autocomplete* |
 | `llembas.complete.debounce` | 250 | pause in milliseconds before requesting a completion — *Autocomplete* |
-| `llembas.complete.maxTokens` | 0 | max tokens to predict (`0`: server default or preset; up to `4096`) — *Autocomplete* |
-| `llembas.complete.length` | `auto` | prediction scope preset (`auto`, `words`, `line`, `block`, `file`) — *Autocomplete* |
-| `llembas.complete.instructions` | `""` | custom instructions sent with autocomplete requests — *Autocomplete* |
+| `llembas.complete.maxTokens` | 0 | the longest suggestion, in tokens (`0`: as the length says; up to `4096`) — *Autocomplete* |
+| `llembas.complete.length` | `auto` | how much a suggestion writes (`auto`, `words`, `line`, `block`, `file`) — *Autocomplete* |
+| `llembas.complete.instructions` | `""` | your own instructions for suggestions — *Autocomplete* |
 | `llembas.rewrite.openDiff` | on | open diff view beside the file when a rewrite is proposed — *Settings* |
 | `llembas.media.maxMegabytes` | 64 | largest shown file accepted from the agent — *Settings* |
 
+## What is sent
+
+Everything goes to the LLeMbas CLI on this computer, and from there to **your** LLeMbas server —
+nowhere else; the extension has no telemetry and fetches nothing.
+
+- **What you send**: the message you type; a selection you ask about, have explained or
+  rewritten; a file you name with `@`.
+- **With a message** (`llembas.chat.sendEditorContext`, on by default): the path of the file in
+  front, the cursor's line, the selection, the problems the editor shows there, and the **paths**
+  (not the text) of the other open tabs.
+- **With a suggestion** (autocomplete): the text around the cursor (about 12,000 characters before
+  it and 4,000 after), the file's path and language, and the **text** of up to six other open
+  files (the first 400 lines of each), of which the CLI puts pieces beside it.
+
+What goes along without your pointing at it — the tab paths and the other files' text — is held
+to three rules, in both cases:
+
+1. **Only files inside this window's folders.** A file open from somewhere else is never named or
+   read for this, and with no folder open nothing of other files goes along.
+2. **Never a file that looks like it holds secrets**, by its name or its place: `.env` and
+   `.env.*` (but not `.env.example`, `.env.sample`, `.env.template`), `*.env`, `*.pem`, `*.key`,
+   `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.kdbx`, `id_rsa*`, `id_ed25519*`,
+   `id_ecdsa*`, `id_dsa*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`,
+   `.git-credentials`, `credentials*`, `secrets.*`, `secret.*`, and anything under `.ssh/`,
+   `.gnupg/`, `.aws/`, `.kube/`, `.docker/` or `.azure/`.
+3. **Never a file the project's `.gitignore` leaves out** (git is asked, once a file; a file git
+   has not answered for yet is left out).
+
+And **in a file that looks like it holds secrets no suggestion is asked for at all**, so nothing
+of it is sent; the editor says so once. A file the project ignores, or one outside the folders,
+still gets suggestions while you type in it: its own text around the cursor is what a suggestion
+is made from.
+
+The agent itself reads and writes files as a turn needs them, under the CLI's permissions; that
+is the CLI's to allow or ask about, and is not limited by the rules above.
+
 ## Not there yet
 
-- Sound, video, PDF and 3D files are not rendered inline in the chat: they appear with *Open*.
+- Sound, video and PDF files are not rendered inline in the chat: they appear with *Open*. Any
+  other kind — a document, a program — can only be shown in its folder.
 - An edit the agent asks about in a chat is allowed or denied as a whole, not change by change.
 - No marketplace listing: install from the `.vsix`.
 - A question card has no "ask back" answer, and a plan card no editing of the plan in place.
@@ -220,9 +260,9 @@ the editor underneath.
   CLI does not tell an editor which levels a model has.
 - A setting a folder of a multi-root workspace holds is shown as coming from that folder, and is
   changed there: the panel writes the User and the Workspace level.
-- In VS Code 1.85 itself, fields that stand side by side in a wide panel do not share their rows
-  (its browser has no `subgrid` yet); from 1.86 they do. In a narrow side bar fields are stacked
-  either way.
+- In VS Code 1.85 itself, fields that stand side by side in a wide panel do not share their rows:
+  it is built on Electron 25 with Chromium 114, and `subgrid` came with Chromium 117. From VS Code
+  1.86 (Electron 27, Chromium 118) they do. In a narrow side bar fields are stacked either way.
 - It has been tested against a stand-in for the editor and against the LLeMbas CLI itself, not yet
   in a release of VS Code by these tests: tell us what you see.
 

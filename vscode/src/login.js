@@ -22,6 +22,24 @@ function eventsOf(text) {
   return out;
 }
 
+/**
+ * A reader of `lembas login --json`'s output as it arrives: the function returned takes the
+ * pieces, and `onEvent(ev)` is called for every event on a line that has ended. A line cut in
+ * two by the pipe is one line; what has no line break yet is not read. The same reading as the
+ * Neovim plugin's (nvim/lua/llembas/login.lua); tests/rules/login_events.json holds the cases.
+ */
+function reader(onEvent) {
+  let buffer = '';
+  return (text) => {
+    buffer += String(text || '');
+    const nl = buffer.lastIndexOf('\n');
+    if (nl < 0) return;
+    const whole = buffer.slice(0, nl);
+    buffer = buffer.slice(nl + 1);
+    for (const ev of eventsOf(whole)) onEvent(ev);
+  };
+}
+
 function lastLine(text) {
   const lines = String(text || '').split(/\r?\n/).filter((l) => l.trim());
   return lines.length ? lines[lines.length - 1] : '';
@@ -65,8 +83,11 @@ function run(o) {
   const events = [];
   let stdout = '';
   let stderr = '';
-  let buffer = '';
   let timer = null;
+  const feed = reader((ev) => {
+    events.push(ev);
+    if (o.onEvent) o.onEvent(ev);
+  });
   const done = new Promise((resolve) => {
     try {
       proc = childProcess.spawn(o.command, o.args, { env: o.env || process.env, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
@@ -76,15 +97,7 @@ function run(o) {
     proc.stdout.on('data', (d) => {
       const text = d.toString('utf8');
       stdout = (stdout + text).slice(-65536);
-      buffer += text;
-      const nl = buffer.lastIndexOf('\n');
-      if (nl < 0) return;
-      const whole = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
-      for (const ev of eventsOf(whole)) {
-        events.push(ev);
-        if (o.onEvent) o.onEvent(ev);
-      }
+      feed(text);
     });
     proc.stderr.on('data', (d) => (stderr = (stderr + d.toString('utf8')).slice(-65536)));
     proc.on('error', (e) => resolve({ code: null, events, stdout, stderr, failed: e.code === 'ENOENT' || e.code === 'EACCES' ? 'not_found' : e.message }));
@@ -175,4 +188,4 @@ async function signOut(command, env) {
   return { ok: false, message: lastLine(out.stderr) || out.failed || `exit ${out.code}` };
 }
 
-module.exports = { eventsOf, sameServer, webAddress, current, signIn, signOut };
+module.exports = { eventsOf, reader, sameServer, webAddress, current, signIn, signOut };

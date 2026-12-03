@@ -43,7 +43,7 @@
       { "command": "llembas.rewrite", "title": "Rewrite the Selection", "category": "LLeMbas" },
       { "command": "llembas.complete", "title": "Suggest a Completion Here", "category": "LLeMbas" },
       { "command": "llembas.toggleAutocomplete", "title": "Toggle Autocomplete as You Type", "category": "LLeMbas" },
-      { "command": "llembas.openFile", "title": "Open File from Project Index", "category": "LLeMbas" },
+      { "command": "llembas.openFile", "title": "Open a File of This Project", "category": "LLeMbas" },
       { "command": "llembas.addFile", "title": "Add File to Chat", "category": "LLeMbas" },
       { "command": "llembas.acceptChange", "title": "Accept the Proposed Change at the Cursor", "category": "LLeMbas" },
       { "command": "llembas.rejectChange", "title": "Reject the Proposed Change at the Cursor", "category": "LLeMbas" },
@@ -52,12 +52,11 @@
       { "command": "llembas.showChanges", "title": "Show the Proposed Changes as a Diff", "category": "LLeMbas" },
       { "command": "llembas.chooseMode", "title": "Choose the Mode", "category": "LLeMbas" },
       { "command": "llembas.chooseModel", "title": "Choose This Session's Model", "category": "LLeMbas" },
-      { "command": "llembas.modelSettings", "title": "Models (Autocomplete and Main)", "category": "LLeMbas" },
+      { "command": "llembas.modelSettings", "title": "Models (Autocomplete, Chat and Rewrite)", "category": "LLeMbas" },
       { "command": "llembas.settings", "title": "Settings (in the Panel)", "category": "LLeMbas" },
       { "command": "llembas.status", "title": "Status of the Agent", "category": "LLeMbas" },
       { "command": "llembas.chooseAutocompleteModel", "title": "Choose the Autocomplete Model", "category": "LLeMbas" },
-      { "command": "llembas.chooseMainModel", "title": "Choose the Main Model", "category": "LLeMbas" },
-      { "command": "llembas.restart", "title": "Stop the Agent (It Starts Again When Needed)", "category": "LLeMbas" },
+      { "command": "llembas.restart", "title": "Stop the Agent", "category": "LLeMbas" },
       { "command": "llembas.signIn", "title": "Sign In", "category": "LLeMbas" },
       { "command": "llembas.signOut", "title": "Sign Out", "category": "LLeMbas" }
     ],
@@ -102,7 +101,7 @@
           "type": "string",
           "default": "lembas",
           "scope": "machine",
-          "markdownDescription": "The LLeMbas CLI: `lembas` when it is on your `PATH`, or the full path of the program. It is started as `lembas serve --stdio`. This is the only thing set here: the server, the sign-in, the models and the permissions are the CLI's own."
+          "markdownDescription": "The LLeMbas CLI: `lembas` when it is on your `PATH`, or the full path of the program. It is started as `lembas serve --stdio`. The server, the sign-in, the models and the permissions are the CLI's own: the panel shows and changes them through the CLI, and none of them is stored in the editor's settings."
         },
         "llembas.login.caFile": {
           "type": "string",
@@ -113,7 +112,7 @@
         "llembas.chat.sendEditorContext": {
           "type": "boolean",
           "default": true,
-          "description": "Tell the agent, with each message you type, which file is in front, where the cursor is, what is selected, and the problems the editor shows there."
+          "description": "Tell the agent, with each message you type, which file is in front, where the cursor is, what is selected, the problems the editor shows there, and the paths of the other open tabs. Only tabs of files inside this window's folders are named, and never a file that looks like it holds secrets (.env, keys, credentials) or that the project's .gitignore leaves out."
         },
         "llembas.chat.showThinking": {
           "type": "boolean",
@@ -129,7 +128,7 @@
         "llembas.complete.auto": {
           "type": "boolean",
           "default": true,
-          "description": "Suggest a completion as you type. Off: only when you ask for one (Alt+\\). It needs an autocomplete model, chosen on the server or in the LLeMbas panel under Models."
+          "description": "Suggest a completion as you type. Off: only when you ask for one (Alt+\\). It needs an autocomplete model, chosen on the server or in the LLeMbas panel under Models. A request sends your server the text around the cursor and pieces of up to six other open files of this window's folders; never a file that looks like it holds secrets (.env, keys, credentials) or that the project's .gitignore leaves out, and in such a file no suggestion is asked for at all."
         },
         "llembas.complete.debounce": {
           "type": "number",
@@ -143,25 +142,25 @@
           "default": 0,
           "minimum": 0,
           "maximum": 4096,
-          "description": "Maximum tokens to predict for autocomplete (0: server default or preset; e.g. 24 for a few words, 256 for a block, 2048 for a large file section)."
+          "description": "The longest suggestion, in tokens. 0: as the length setting says."
         },
         "llembas.complete.length": {
           "type": "string",
           "default": "auto",
           "enum": ["auto", "words", "line", "block", "file"],
           "enumDescriptions": [
-            "Use the server's default prediction length",
-            "Few words — finish the current expression or identifier (~24 tokens)",
-            "Single line — finish the current line (~64 tokens)",
-            "Function / block — complete a block or function (~256 tokens)",
-            "Large / file — predict a large multi-block or full-file continuation (~2048 tokens)"
+            "As the server sets it",
+            "A few words (about 24 tokens)",
+            "One line (about 64 tokens)",
+            "A function or block (about 256 tokens)",
+            "A long passage (about 2048 tokens)"
           ],
-          "description": "How much code autocomplete should aim to predict, paired with guidance instructions."
+          "description": "How much a suggestion writes."
         },
         "llembas.complete.instructions": {
           "type": "string",
           "default": "",
-          "description": "Custom instructions sent with autocomplete requests (e.g. style, brevity, or scope guidance)."
+          "description": "Your own instructions for suggestions, for example about style."
         },
         "llembas.rewrite.openDiff": {
           "type": "boolean",

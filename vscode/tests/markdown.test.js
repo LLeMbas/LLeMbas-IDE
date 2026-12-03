@@ -278,6 +278,8 @@ test('an item of the transcript is drawn from its fields as text', () => {
   const user = page.renderItem(doc, { id: 'i1', kind: 'user', text: '<script>x</script>', label: 'a.py:1-2' }, post);
   assert.ok(user.textContent.includes('<script>x</script>') && user.textContent.includes('[a.py:1-2]'));
   assert.ok(!user.all().some((n) => n.tag === 'script'));
+  const steered = page.renderItem(doc, { id: 'i3', kind: 'user', text: 'and this', steered: true }, post);
+  assert.ok(steered.textContent.startsWith('You (sent while working)'), steered.textContent);
 
   const picture = page.renderItem(doc, { id: 'i2', kind: 'media', picture: true, src: 'https://file.example/1-chart.png', name: 'chart.png', sizeWords: '5 KB', key: 'm1' }, post);
   const img = picture.all().find((n) => n.tag === 'img');

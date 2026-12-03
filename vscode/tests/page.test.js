@@ -534,7 +534,12 @@ test('Models, Sessions, Account, Status and the file search: drawn from what the
   assert.equal(p.$('m-main-hint').textContent, 'The model new sessions and rewrites start with. Now: example/model-c, saved in your account.');
   assert.deepEqual(p.$('m-autocomplete').querySelectorAll('option').map((o) => o.value), ['', 'example/model-a']);
   assert.equal(p.$('m-session').value, 'example/model-a');
-  assert.equal(p.$('models-effort').textContent, "This conversation's effort: default (set by the model and the CLI).");
+  // The same list again (a state message comes with every step of a turn): the lists are not
+  // built again, so one open under the pointer stays as it is.
+  const firstOption = p.$('m-main').querySelectorAll('option')[1];
+  p.tell({ type: 'models', models: { loaded: true, loading: false, error: '', models: [{ id: 'example/model-a', name: 'Model A', for: ['main', 'autocomplete'] }, { id: 'example/model-c', name: 'Model C', for: ['main'] }], main: { model: 'example/model-c' }, autocomplete: { model: 'example/model-a', source: 'instance', allowed: null }, window: { main: '', autocomplete: '' } } });
+  assert.equal(p.$('m-main').querySelectorAll('option')[1], firstOption, 'the same list is not built again');
+  assert.equal(p.$('models-effort').textContent, 'How hard the model thinks in this conversation: default. It cannot be changed from the editor.');
   p.take();
   p.$('m-main-keep').value = 'window';
   p.$('m-main').value = 'example/model-a';
@@ -556,9 +561,21 @@ test('Models, Sessions, Account, Status and the file search: drawn from what the
   // Sessions.
   p.click('tab-sessions');
   p.take();
+  const tz = process.env.TZ;
+  process.env.TZ = 'Asia/Kolkata'; // half an hour off any whole-hour zone: UTC cannot pass for it
   p.tell({ type: 'sessions', sessions: { loading: false, error: '', sessions: [{ id: 'ses_a', title: 'Fix the oven', model: 'example/model-a', updated: 1700000100000 }, { id: 'ses_b', title: 'Bread', model: 'example/model-c', updated: 0 }], canDelete: true, current: 'ses_b' } });
   assert.equal(p.$('sessions-status').textContent, '2 sessions in this folder.');
   assert.equal(p.$('sessions-list').children.length, 2);
+  {
+    // The time is this computer's, not UTC.
+    const d = new Date(1700000100000);
+    const two = (v) => String(v).padStart(2, '0');
+    const local = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+    assert.ok(p.$('sessions-list').children[0].textContent.includes(local), p.$('sessions-list').children[0].textContent);
+    assert.ok(!p.$('sessions-list').children[0].textContent.includes(d.toISOString().slice(0, 16).replace('T', ' ')), 'not UTC');
+  }
+  if (tz === undefined) delete process.env.TZ;
+  else process.env.TZ = tz;
   p.$('sessions-filter').value = 'oven';
   p.fire(p.$('sessions-filter'), 'input');
   assert.deepEqual([p.$('sessions-list').children.length, p.$('sessions-status').textContent], [1, '1 session match.']);

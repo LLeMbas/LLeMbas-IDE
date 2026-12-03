@@ -1010,7 +1010,6 @@ const ROUTES = {
   'llembas.chooseModel': { view: 'models', beside: true, focus: 'm-session' },
   'llembas.modelSettings': { view: 'models', beside: false, focus: 'm-main' },
   'llembas.chooseAutocompleteModel': { view: 'models', beside: false, focus: 'm-autocomplete' },
-  'llembas.chooseMainModel': { view: 'models', beside: false, focus: 'm-main' },
   'llembas.settings': { view: 'settings', beside: false, focus: true },
   'llembas.status': { view: 'status', beside: false, focus: true },
   'llembas.signIn': { view: 'account', beside: false, focus: 'account-address' },
@@ -1143,7 +1142,7 @@ test('settings in the panel: every contributed setting, written at the level cho
     'Pause before asking (milliseconds): from 0 to 5000',
     'Pause before asking (milliseconds): from 0 to 5000',
     'Pause before asking (milliseconds): a whole number',
-    'Most tokens in a suggestion: a whole number',
+    'Longest suggestion, in tokens (0: as the length says): a whole number',
     'How much to suggest: one of auto, words, line, block, file',
     'The LLeMbas CLI: no control characters',
     'The LLeMbas CLI: set for this computer only, never by a folder',
@@ -1189,14 +1188,13 @@ test('the Status view: the agent, the program and its version, what went wrong, 
   await until(() => last('status'));
   const status = () => last('status').status;
   assert.deepEqual({ ...status(), resolved: undefined }, {
-    agent: 'stopped', cliVersion: '', harness: '', minCli: status().minCli, tooOld: '', minClient: '', clientTooOld: '', startError: '', lastExit: '', stderr: [],
+    agent: 'stopped', cliVersion: '', minCli: status().minCli, tooOld: '', minClient: '', clientTooOld: '', startError: '', lastExit: '', stderr: [],
     session: false, busy: false, command: path.join(dir, 'lembas'), resolved: undefined, extension: '0.0.0', cwd: dir, problems: [], checked: false, server: '',
   });
   assert.match(status().minCli, /^\d+\.\d+\.\d+/);
   view.say({ type: 'restartAgent' });
   await until(() => status().agent === 'running');
   assert.match(status().cliVersion, /^2\.0\.0/);
-  assert.equal(status().harness, '3.11.0');
   // The agent dies in a turn: the chat says so with a way to the Status view, which has its last words.
   view.say({ type: 'send', text: 'CRASH' });
   await until(() => items().some((i) => i.kind === 'note' && i.action === 'status'));
@@ -1209,4 +1207,121 @@ test('the Status view: the agent, the program and its version, what went wrong, 
   view.say({ type: 'restartAgent' });
   await until(() => status().agent === 'failed');
   assert.match(status().startError, /^The LLeMbas CLI was not found/);
+});
+
+test('what goes along by itself: only files of the project, never one that looks secret or that .gitignore leaves out', async (t) => {
+  const { vscode, view, sent, dir, s, idle } = host(t);
+  const { execFileSync } = require('node:child_process');
+  let git = true;
+  try {
+    execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
+  } catch {
+    git = false;
+  }
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'local.yml\n');
+  const elsewhere = tempDir(t);
+  s.config['llembas.complete.debounce'] = 0;
+  // Open, in tabs: a file of the project, a .env, a key, a file the project ignores, and a file from somewhere else.
+  for (const [file, text] of [
+    [path.join(dir, 'notes.md'), '# notes\nflour and water\n'],
+    [path.join(dir, '.env'), 'TOKEN=not-for-anyone\n'],
+    [path.join(dir, 'deploy.pem'), '-----BEGIN PRIVATE KEY-----\n'],
+    [path.join(dir, 'local.yml'), 'password: not-for-anyone\n'],
+    [path.join(elsewhere, 'other.py'), 'elsewhere = True\n'],
+  ]) {
+    fs.writeFileSync(file, text);
+    vscode.__.open(file, text);
+  }
+  const editor = vscode.__.open(path.join(dir, 'oven.py'), 'def bake(flour):\n    return \n', new vscode.Selection(1, 11, 1, 11), 'python');
+  const provider = s.inlineProviders[0];
+  const token = () => ({ isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
+  await provider.provideInlineCompletionItems(editor.document, new vscode.Position(1, 11), { triggerKind: 0 }, token());
+  const asked = sent().find((m) => m.method === '_lembas/complete').params;
+  const expected = git ? ['notes.md'] : ['notes.md', 'local.yml'];
+  assert.deepEqual(asked.open.map((o) => path.basename(o.path)).sort(), expected.slice().sort(), 'pieces of other open files: the project file only');
+  assert.ok(!JSON.stringify(asked).includes('not-for-anyone'));
+  // A long file goes by its first 400 lines, as the Neovim plugin sends it.
+  assert.equal(asked.open.find((o) => o.path.endsWith('notes.md')).text, '# notes\nflour and water\n');
+  // With a message: the tabs are named by the same rule.
+  view.say({ type: 'send', text: 'hello' });
+  await until(() => sent().some((m) => m.method === 'session/prompt'));
+  await idle();
+  const told = sent().find((m) => m.method === 'session/prompt').params._meta.lembas.editor;
+  assert.equal(told.path, path.join(dir, 'oven.py'));
+  assert.deepEqual((told.open || []).map((p) => path.basename(p)).sort(), expected.slice().sort());
+  // In a file that looks secret no suggestion is asked for at all, and that is said once.
+  const env = vscode.__.open(path.join(dir, '.env'), 'TOKEN=not-for-anyone\n', new vscode.Selection(0, 6, 0, 6));
+  const before = sent().filter((m) => m.method === '_lembas/complete').length;
+  s.messages.length = 0;
+  assert.equal(await provider.provideInlineCompletionItems(env.document, new vscode.Position(0, 6), { triggerKind: 1 }, token()), undefined);
+  assert.equal(await provider.provideInlineCompletionItems(env.document, new vscode.Position(0, 6), { triggerKind: 1 }, token()), undefined);
+  assert.equal(sent().filter((m) => m.method === '_lembas/complete').length, before);
+  assert.deepEqual(s.messages.map((m) => m.text), ['LLeMbas: no suggestions in this file: its name says it may hold secrets, so nothing of it is sent.']);
+  assert.ok(!sent().some((m) => JSON.stringify(m).includes('not-for-anyone')), 'nothing of those files left the editor');
+  // Without a folder open there is no project: nothing of other files goes along.
+  vscode.workspace.workspaceFolders = undefined;
+  await provider.provideInlineCompletionItems(editor.document, new vscode.Position(1, 11), { triggerKind: 0 }, token());
+  assert.equal(sent().filter((m) => m.method === '_lembas/complete').pop().params.open, undefined);
+});
+
+test('a rewrite holds the file only while it is written: asked again before the instruction, the question that waits is the one', async (t) => {
+  const { vscode, run, sent, dir, s, tasks, view, last } = host(t);
+  vscode.__.open(path.join(dir, 'a.txt'), 'one\ntwo', new vscode.Selection(0, 0, 1, 3));
+  const first = run('llembas.rewrite');
+  await until(() => tasks().some((x) => x.kind === 'instruction'));
+  const waiting = tasks().find((x) => x.kind === 'instruction').id;
+  // Asked again, nothing typed yet: no "still being written" (nothing is), no second question.
+  s.messages.length = 0;
+  await run('llembas.rewrite');
+  assert.deepEqual(s.messages, []);
+  assert.deepEqual(tasks().filter((x) => x.kind === 'instruction').map((x) => x.id), [waiting]);
+  assert.equal(last('tasks').focus, waiting, 'the keyboard goes to the question that waits');
+  await run('llembas.generate');
+  assert.deepEqual(tasks().filter((x) => x.kind === 'instruction').map((x) => x.id), [waiting]);
+  // Put away unanswered: the file is free again.
+  view.say({ type: 'cancelTask', id: waiting });
+  await first;
+  assert.equal(sent().filter((m) => m.method === '_lembas/edit').length, 0);
+  const second = run('llembas.rewrite');
+  await until(() => tasks().some((x) => x.kind === 'instruction'));
+  assert.notEqual(tasks().find((x) => x.kind === 'instruction').id, waiting);
+  view.say({ type: 'instruction', id: tasks().find((x) => x.kind === 'instruction').id, text: 'shout' });
+  await second;
+  assert.equal(sent().filter((m) => m.method === '_lembas/edit').length, 1);
+});
+
+test('another account: the models read from the old one, this window\'s choice among them and its sessions are let go', async (t) => {
+  const stateDir = tempDir(t);
+  const { view, run, s, last, sent } = host(t, { FAKE_LEMBAS_STATE: path.join(stateDir, 'login.json'), FAKE_LEMBAS_LOG: path.join(stateDir, 'lembas.log') });
+  const account = () => (last('account') || { account: {} }).account;
+  const flow = () => account().flow || {};
+  view.say({ type: 'signIn', address: 'ai.example.org' });
+  await until(() => flow().stage === 'done');
+  view.say({ type: 'accountDismiss' });
+  view.say({ type: 'load', what: 'models' });
+  await until(() => last('models') && last('models').models.loaded && last('models').models.models.length > 0);
+  const offered = last('models').models.models.filter((m) => !m.for || m.for.includes('main'));
+  view.say({ type: 'chooseModel', kind: 'main', id: offered[offered.length - 1].id, keep: 'window' });
+  await until(() => last('models').models.window.main === offered[offered.length - 1].id);
+  view.say({ type: 'load', what: 'sessions' });
+  await until(() => last('sessions') && !last('sessions').sessions.loading);
+  // Signed in to another server: nothing of the first is kept.
+  await run('llembas.signIn', 'other.example.org');
+  await until(() => flow().stage === 'confirm');
+  const before = view.posted.length;
+  view.say({ type: 'signInConfirm' });
+  await until(() => flow().stage === 'done');
+  const after = view.posted.slice(before);
+  const cleared = after.find((m) => m.type === 'models' && !m.models.loaded && !m.models.loading);
+  assert.ok(cleared, 'the Models view is told the old list is gone');
+  assert.deepEqual([cleared.models.models, cleared.models.window, cleared.models.main], [[], { main: '', autocomplete: '' }, null]);
+  assert.deepEqual(after.find((m) => m.type === 'sessions').sessions.sessions, []);
+  // And the new server's list is read without being asked for.
+  await until(() => last('models').models.loaded && last('models').models.models.length > 0);
+  assert.deepEqual(last('models').models.window, { main: '', autocomplete: '' });
+  // A session started now does not carry the old window's model.
+  view.say({ type: 'send', text: 'hello' });
+  await until(() => sent().some((m) => m.method === 'session/new'));
+  assert.equal(sent().filter((m) => m.method === 'session/new').pop().params._meta.model, undefined);
+  assert.deepEqual(s.asked, []);
 });

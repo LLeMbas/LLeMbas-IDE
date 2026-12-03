@@ -184,6 +184,9 @@ function make(pkg) {
     changed: new EventEmitter(),
     closed: new EventEmitter(),
     configured: new EventEmitter(),
+    saved: new EventEmitter(),
+    tabsChanged: new EventEmitter(),
+    folders: new EventEmitter(),
     visible: new EventEmitter(),
     active: new EventEmitter(),
   };
@@ -276,6 +279,8 @@ function make(pkg) {
       onDidChangeTextDocument: state.changed.event,
       onDidCloseTextDocument: state.closed.event,
       onDidChangeConfiguration: state.configured.event,
+      onDidSaveTextDocument: state.saved.event,
+      onDidChangeWorkspaceFolders: state.folders.event,
       asRelativePath: (uri) => path.basename(uri.path),
       openTextDocument: async (what) => {
         let doc;
@@ -314,6 +319,7 @@ function make(pkg) {
         get all() {
           return [{ tabs: state.tabs }];
         },
+        onDidChangeTabs: state.tabsChanged.event,
         close: async (tabs) => {
           state.tabs = state.tabs.filter((t) => !tabs.includes(t));
           return true;
@@ -387,6 +393,7 @@ function make(pkg) {
     api.window.visibleTextEditors.push(editor);
     api.window.activeTextEditor = editor;
     state.tabs.push({ input: new TabInputText(doc.uri) });
+    state.tabsChanged.fire({ opened: [state.tabs[state.tabs.length - 1]], closed: [], changed: [] });
     return editor;
   };
   /** A view of the chat: what the page was sent is `view.posted`; `view.say(m)` is the page speaking. */

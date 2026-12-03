@@ -155,7 +155,6 @@ test('a card with a diff is shown as a diff before the answer, and nothing is wr
     hooks: {
       showDiffs: (cardId, diffs) => calls.push(['show', cardId, diffs, fs.readFileSync(file, 'utf8')]),
       closeDiffs: (cardId) => calls.push(['close', cardId]),
-      filesChanged: (files) => calls.push(['changed', files]),
     },
   });
   const turn = chat.send(`DIFFPERM ${file}`);
@@ -171,7 +170,6 @@ test('a card with a diff is shown as a diff before the answer, and nothing is wr
   await turn;
   assert.equal(fs.readFileSync(file, 'utf8'), 'rewritten by the agent\n');
   assert.deepEqual(calls[1], ['close', card.id]);
-  assert.deepEqual(calls[2], ['changed', [file]]);
   const tool = chat.items.find((i) => i.kind === 'tool');
   assert.equal(tool.status, 'completed');
   assert.deepEqual(tool.files, [file]);

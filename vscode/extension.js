@@ -1,8 +1,9 @@
 'use strict';
 // LLeMbas in VS Code and VSCodium. The agent is the LLeMbas CLI, unchanged: this extension
 // starts `lembas serve --stdio` and is its client (Agent Client Protocol, version 1). The
-// sign-in, the models, the tools and the permissions are the CLI's; the only thing set here is
-// which command starts it.
+// sign-in, the models, the tools and the permissions are the CLI's, and nothing about them is
+// stored here: the panel shows them and changes them through the CLI. The editor's own settings
+// are which command starts it and how the panel and the suggestions behave.
 //
 // The side panel is the whole of it: the conversation, the sessions, the models, every setting,
 // the sign-in and the agent's status are views of that one frame, and every command opens the
@@ -30,6 +31,7 @@ const words = require('./src/words');
 const settings = require('./src/settings');
 const { validate } = require('./src/messages');
 const { Account } = require('./src/account');
+const priv = require('./src/private');
 const { resolveCommand } = require('./src/agent');
 
 const DIFF_SCHEME = 'llembas-diff';
@@ -608,6 +610,14 @@ function activate(context) {
   let shownCount = 0;
   let rewrites = 0;
   const rewriting = new Set(); // documents a rewrite is being written for
+  const asking = new Map(); // document uri -> the panel's task that waits for its instruction
+  const ignored = new priv.Ignored(); // what the project's .gitignore leaves out, as git says it
+  const saidPrivate = new Set(); // documents it was said of that no suggestion is asked for in them
+
+  /** The folders that are the project here: the window's own, on this computer. */
+  const projectFolders = () => (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
+  /** Whether a file other than the one in front may go along by itself (src/private.js). */
+  const maySend = (file) => priv.maySend(file, projectFolders(), ignored);
 
   const texts = new DiffTexts();
   const proposals = new Proposals(texts);
@@ -806,9 +816,23 @@ function activate(context) {
   });
   cancelSignIn = () => account.dispose();
   account.on('change', () => view.post({ type: 'account', account: account.state() }));
+  /** Another account, or none: nothing read from the old one is kept — not its models, not this window's choice among them, not its sessions. */
+  function forgetAccount() {
+    windowModel.main = undefined;
+    windowModel.autocomplete = undefined;
+    chat.forgetAccount();
+    listed.sessions = [];
+    listed.error = '';
+    modelsRead.loaded = false;
+    modelsRead.error = '';
+    postModels();
+    postSessions();
+  }
   account.on('signedIn', (done) => {
     // A new agent, so the open chat works at once with the new sign-in.
     chat.stopAgent(true);
+    forgetAccount();
+    loadModels().then(undefined, () => {});
     autocompleteProblem = null;
     completer.unblock();
     const models = Number.isFinite(done.models) ? ` (${done.models} models)` : '';
@@ -818,6 +842,7 @@ function activate(context) {
   });
   account.on('signedOut', (message) => {
     chat.stopAgent(true);
+    forgetAccount();
     chat.note(message);
     showStatus();
     postStatus();
@@ -866,13 +891,32 @@ function activate(context) {
       .filter((d) => (sel.isEmpty ? d.severity <= vscode.DiagnosticSeverity.Warning : d.range.end.line >= first && d.range.start.line <= last))
       .sort((a, b) => a.severity - b.severity || a.range.start.line - b.range.start.line)
       .map((d) => ({ line: d.range.start.line + 1, severity: severity[d.severity] || 'info', message: d.message, source: d.source }));
+    // The other open tabs, by name: only files of this project, never one that looks like it
+    // holds secrets or that the project's .gitignore leaves out (src/private.js).
     for (const group of vscode.window.tabGroups.all) {
       for (const tab of group.tabs) {
-        if (tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === 'file') out.open.push(tab.input.uri.fsPath);
+        if (tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === 'file' && maySend(tab.input.uri.fsPath)) out.open.push(tab.input.uri.fsPath);
       }
     }
     const name = file ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
     return { editor: editorContext(out), label: out.selection ? selectionLabel(name, first + 1, last + 1) : '' };
+  }
+
+  /**
+   * Git is asked of every open tab of this project whether the project's .gitignore leaves it
+   * out — when the window opens and whenever its tabs change — so that it is known by the time
+   * a message would name the tab. A tab git has not answered for yet is not named.
+   */
+  function askAboutTabs() {
+    const folders = projectFolders();
+    let asked = 0;
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        if (!(tab.input instanceof vscode.TabInputText) || tab.input.uri.scheme !== 'file') continue;
+        const file = tab.input.uri.fsPath;
+        if (asked++ < 200 && priv.inside(file, folders) && !priv.looksSecret(file)) ignored.known(file);
+      }
+    }
   }
 
   // ---- the chat ----
@@ -908,7 +952,7 @@ function activate(context) {
     return openRel;
   }
 
-  /** "Open File from Project Index": a search of the project's files, beside the conversation. */
+  /** "Open a File of This Project": a search of the project's files, beside the conversation. */
   function openIndexedFile() {
     return view.show('files', { beside: true, focus: 'files-query' });
   }
@@ -948,7 +992,7 @@ function activate(context) {
   async function resume(id) {
     if (!isListed(id)) return undefined;
     if (chat.busy) {
-      listed.error = 'LLeMbas is working. Stop it first.';
+      listed.error = words.WORDS.working;
       return postSessions();
     }
     if (await chat.resumeSession(id)) {
@@ -960,10 +1004,12 @@ function activate(context) {
 
   async function deleteSession(id) {
     if (!isListed(id)) return undefined;
-    if (!(await chat.deleteSession(id))) {
-      listed.error = chat.busy ? 'LLeMbas is working in that session. Stop it first.' : 'This LLeMbas CLI cannot delete a session.';
-      return postSessions();
-    }
+    const why = await chat.deleteSession(id);
+    if (why === 'agent') listed.error = chat.startError || 'The agent did not start.';
+    else if (why === 'too_old') listed.error = words.WORDS.too_old;
+    else if (why === 'working') listed.error = words.WORDS.working;
+    if (why && why !== 'gone') return postSessions();
+    // Deleted, or no longer there: either way the list is read again.
     return loadSessions();
   }
 
@@ -1013,11 +1059,20 @@ function activate(context) {
   const taskList = () => [...tasks.values()].map((t) => ({ id: t.id, kind: t.kind, title: t.title, detail: t.detail || '', placeholder: t.placeholder || '', action: t.action || '' }));
   const postTasks = (focus) => view.postLater({ type: 'tasks', tasks: taskList(), focus: focus || '' });
 
-  /** Ask for an instruction in the panel (in place of an input box). Resolves the text, or `undefined` when it was put away. */
-  function askInstruction(title, placeholder, action) {
+  /**
+   * Ask for an instruction in the panel (in place of an input box). Resolves the text, or
+   * `undefined` when it was put away. `key`: the document it is about, so that asking again
+   * for the same one goes to the question that already waits.
+   */
+  function askInstruction(title, placeholder, action, key) {
     const id = 't' + ++taskCount;
     return new Promise((resolve) => {
-      tasks.set(id, { id, kind: 'instruction', title, placeholder, action, resolve });
+      if (key) asking.set(key, id);
+      const settle = (text) => {
+        if (key && asking.get(key) === id) asking.delete(key);
+        resolve(text);
+      };
+      tasks.set(id, { id, kind: 'instruction', title, placeholder, action, resolve: settle });
       view.show('chat', { focus: false }).then(
         () => postTasks(id),
         () => postTasks(id),
@@ -1044,6 +1099,15 @@ function activate(context) {
       vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup').then(undefined, () => {});
       t.resolve(undefined);
     } else if (t.kind === 'working' && t.cancel) t.cancel();
+  }
+
+  /** An instruction for this document is already asked for in the panel: the keyboard goes there. `true` when one is. */
+  async function waitingInstruction(key) {
+    const id = asking.get(key);
+    if (!id || !tasks.has(id)) return false;
+    await view.show('chat', { focus: false }).then(undefined, () => {});
+    postTasks(id);
+    return true;
   }
 
   /** A request to the model that is being written: shown in the panel with what came so far, and a way to stop it. */
@@ -1116,7 +1180,7 @@ function activate(context) {
   }
 
   async function compactSession() {
-    if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is working. Stop it first.');
+    if (chat.busy) return vscode.window.showWarningMessage(words.WORDS.working);
     if (!chat.session) return vscode.window.showInformationMessage('LLeMbas: start a session first.');
     await chat.compact();
     return undefined;
@@ -1182,7 +1246,7 @@ function activate(context) {
     async sendTyped(text) {
       if (chat.busy) {
         if (chat.has('steer')) return chat.steer(text);
-        return tell('the agent is still working on the last message. Stop it first.', 'warning');
+        return vscode.window.showWarningMessage(words.WORDS.working);
       }
       let w = view.attached;
       if (!w && config().get('chat.sendEditorContext') && !text.startsWith('/')) w = seen(vscode.window.activeTextEditor, false);
@@ -1190,7 +1254,7 @@ function activate(context) {
       return chat.send(text, w ? { editor: w.editor, label: w.label } : undefined);
     },
     async newSession() {
-      if (!(await chat.newSession())) tell('the agent is working. Stop it first.', 'warning');
+      if (!(await chat.newSession())) vscode.window.showWarningMessage(words.WORDS.working);
     },
     async openShown(key) {
       const entry = shown.get(key);
@@ -1235,7 +1299,7 @@ function activate(context) {
     const w = seen(editor, true);
     if (!w) return vscode.window.showInformationMessage('LLeMbas: select the code you want explained first.');
     await view.show('chat', { focus: false });
-    if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
+    if (chat.busy) return vscode.window.showWarningMessage(words.WORDS.working);
     return chat.send('Explain the selected code concisely, including any subtle behavior or edge cases.', { editor: w.editor, label: w.label });
   }
 
@@ -1247,7 +1311,7 @@ function activate(context) {
       return vscode.window.showInformationMessage('LLeMbas: no warnings or errors reported in this file.');
     }
     await view.show('chat', { focus: false });
-    if (chat.busy) return vscode.window.showWarningMessage('LLeMbas is still working on the last message. Stop it first.');
+    if (chat.busy) return vscode.window.showWarningMessage(words.WORDS.working);
     return chat.send('Fix the reported diagnostics in this file.', { editor: w.editor, label: w.label });
   }
 
@@ -1258,14 +1322,18 @@ function activate(context) {
     const key = doc.uri.toString();
     if (proposals.pending(doc)) return vscode.window.showWarningMessage('LLeMbas: accept or reject the changes shown in this file first.');
     if (rewriting.has(key)) return vscode.window.showWarningMessage('LLeMbas: a rewrite of this file is still being written.');
+    // Asked again before the instruction was typed: the question that waits is the one to answer.
+    if (await waitingInstruction(key)) return undefined;
+    const line = editor.selection.active.line;
+    const name = doc.uri.scheme === 'file' ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
+    const instruction = await askInstruction(`Generate code at ${name}:${line + 1}`, 'Describe the code to write there', 'Generate', key);
+    if (!instruction || !instruction.trim()) return undefined;
+    if (proposals.pending(doc) || rewriting.has(key)) return undefined;
+    // Only from here is something being written for this file.
     rewriting.add(key);
     try {
-      const line = editor.selection.active.line;
-      const name = doc.uri.scheme === 'file' ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
-      const instruction = await askInstruction(`Generate code at ${name}:${line + 1}`, 'Describe the code to write there', 'Generate');
-      if (!instruction || !instruction.trim()) return undefined;
       if (!(await chat.connect(false))) return vscode.window.showErrorMessage(say(chat.startError || 'the agent did not start'));
-      if (!chat.has('editor')) return vscode.window.showWarningMessage('LLeMbas: this LLeMbas CLI cannot rewrite/generate yet. Update the CLI.');
+      if (!chat.has('editor')) return vscode.window.showWarningMessage('LLeMbas: ' + words.WORDS.too_old);
       const lines = (from, to) => {
         const out = [];
         for (let i = Math.max(0, from); i <= Math.min(doc.lineCount - 1, to); i++) out.push(doc.lineAt(i).text);
@@ -1318,12 +1386,8 @@ function activate(context) {
     const key = doc.uri.toString();
     if (proposals.pending(doc)) return vscode.window.showWarningMessage('LLeMbas: accept or reject the changes shown in this file first.');
     if (rewriting.has(key)) return vscode.window.showWarningMessage('LLeMbas: a rewrite of this file is still being written.');
-    rewriting.add(key);
-    try {
-      return await rewriteIn(editor);
-    } finally {
-      rewriting.delete(key);
-    }
+    if (await waitingInstruction(key)) return undefined;
+    return rewriteIn(editor);
   }
 
   async function rewriteIn(editor) {
@@ -1332,12 +1396,24 @@ function activate(context) {
     const { first, last } = hunksOf.wholeLines({ startLine: sel.start.line, endLine: sel.end.line, endCharacter: sel.end.character });
     const name = doc.uri.scheme === 'file' ? vscode.workspace.asRelativePath(doc.uri, false) : 'untitled';
     const label = selectionLabel(name, first + 1, last + 1);
-    const instruction = await askInstruction(`Rewrite ${label}`, 'What should change?', 'Rewrite');
+    const key = doc.uri.toString();
+    const instruction = await askInstruction(`Rewrite ${label}`, 'What should change?', 'Rewrite', key);
     if (!instruction || !instruction.trim()) return undefined;
-    if (!(await chat.connect(false))) return vscode.window.showErrorMessage(say(chat.startError || 'the agent did not start'));
-    if (!chat.has('editor')) {
-      return vscode.window.showWarningMessage('LLeMbas: this LLeMbas CLI cannot rewrite a selection yet. Update the CLI.');
+    if (proposals.pending(doc) || rewriting.has(key)) return undefined;
+    // Only from here is a rewrite being written for this file: an instruction that was asked
+    // for and never typed holds nothing.
+    rewriting.add(key);
+    try {
+      return await rewriteWith(editor, instruction, first, last, label);
+    } finally {
+      rewriting.delete(key);
     }
+  }
+
+  async function rewriteWith(editor, instruction, first, last, label) {
+    const doc = editor.document;
+    if (!(await chat.connect(false))) return vscode.window.showErrorMessage(say(chat.startError || 'the agent did not start'));
+    if (!chat.has('editor')) return vscode.window.showWarningMessage('LLeMbas: ' + words.WORDS.too_old);
     const lines = (from, to) => {
       const out = [];
       for (let i = Math.max(0, from); i <= Math.min(doc.lineCount - 1, to); i++) out.push(doc.lineAt(i).text);
@@ -1388,7 +1464,7 @@ function activate(context) {
       const agent = await chat.connect(true);
       if (!agent) throw new Error(chat.startError || 'the agent is not running');
       if (!agent.has('editor')) {
-        throw Object.assign(new Error('this LLeMbas CLI has no autocomplete yet. Update the CLI.'), { data: { reason: 'unsupported' } });
+        throw Object.assign(new Error(words.WORDS.too_old), { data: { reason: 'unsupported' } });
       }
       return agent.request(method, params, 60000);
     },
@@ -1420,20 +1496,45 @@ function activate(context) {
       if (manual) vscode.window.showWarningMessage('LLeMbas: no suggestion: ' + message);
     },
   });
-  function openSnippets(excludeDoc) {
+  /**
+   * The text of up to six other open files (the first 400 lines of each, as the Neovim plugin
+   * sends), which the CLI may put pieces of beside the text around the cursor. Only files of
+   * this project, and never one that looks like it holds secrets or that the project's
+   * .gitignore leaves out (src/private.js).
+   */
+  async function openSnippets(excludeDoc) {
+    const folders = projectFolders();
     const out = [];
     for (const d of vscode.workspace.textDocuments) {
       if (out.length >= 6) break;
       if (d === excludeDoc || d.isClosed || d.uri.scheme !== 'file') continue;
-      const text = d.getText();
+      const file = d.uri.fsPath;
+      if (!priv.inside(file, folders) || priv.looksSecret(file) || (await ignored.check(file))) continue;
+      if (d.isClosed) continue;
+      const last = Math.min(d.lineCount, 400);
+      const text = last > 0 ? d.getText(new vscode.Range(0, 0, last - 1, d.lineAt(last - 1).text.length)) : '';
       if (!text || text.length > 32768) continue;
-      out.push({ path: d.uri.fsPath, text });
+      out.push({ path: file, text });
     }
     return out;
   }
 
+  /** A file that looks like it holds secrets: no suggestion is asked for in it, so nothing of it is sent. Said once a file. */
+  function privateDocument(document, manual) {
+    if (document.uri.scheme !== 'file' || !priv.looksSecret(document.uri.fsPath)) return false;
+    const key = document.uri.toString();
+    if (manual || !saidPrivate.has(key)) {
+      saidPrivate.add(key);
+      tell('no suggestions in this file: its name says it may hold secrets, so nothing of it is sent.');
+    }
+    return true;
+  }
+
   function warmActiveEditor(editor) {
     if (!editor || !editor.document || editor.document.uri.scheme !== 'file') return;
+    if (priv.looksSecret(editor.document.uri.fsPath)) return;
+    // Asked now, so that it is known by the time a message would name this tab.
+    if (priv.inside(editor.document.uri.fsPath, projectFolders())) ignored.known(editor.document.uri.fsPath);
     completer.warm({
       cwd: workingDirectory(),
       sessionId: chat.session || undefined,
@@ -1455,13 +1556,15 @@ function activate(context) {
       const manual = ctx.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
       if (!manual && !config().get('complete.auto')) return undefined;
       if (!manual && ctx.selectedCompletionInfo) return undefined; // the editor's own list is open
+      if (privateDocument(document, manual)) return undefined;
       const offset = document.offsetAt(position);
       const from = document.positionAt(Math.max(0, offset - 12000));
       const to = document.positionAt(offset + 4000);
       const around = document.getText(new vscode.Range(from, to));
       const { prefix, suffix } = windowAround(around, offset - document.offsetAt(from));
       if (!manual && !prefix.trim() && !suffix.trim()) return undefined;
-      const open = openSnippets(document);
+      const open = await openSnippets(document);
+      if (token.isCancellationRequested) return undefined;
       const asked = completer.ask(
         {
           prefix,
@@ -1488,6 +1591,7 @@ function activate(context) {
   // ---- the two model settings ----
 
   // Beside the panel, for when it is closed: what autocomplete uses and whether it is on. A press opens the panel.
+  const LENGTH_WORDS = { auto: 'as the server sets it', words: 'a few words', line: 'one line', block: 'a function or block', file: 'a long passage' };
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
   context.subscriptions.push(status);
   function showStatus() {
@@ -1504,7 +1608,7 @@ function activate(context) {
       model
         ? `Autocomplete model: ${model}${windowModel.autocomplete ? ' (this window only)' : ''}`
         : 'Autocomplete model: not chosen',
-      `Autocomplete: ${autoOn ? 'on' : 'off'} · scope: ${len}${maxTok ? ` · max ${maxTok} tokens` : ''}`,
+      `Autocomplete: ${autoOn ? 'on' : 'off'} · length: ${LENGTH_WORDS[len] || len}${maxTok ? ` · at most ${maxTok} tokens` : ''}`,
     ];
     if (autocompleteProblem) lines.unshift(autocompleteProblem.text);
     if (chat.mode) lines.push(`Session mode: ${chat.mode}`);
@@ -1633,7 +1737,6 @@ function activate(context) {
   command('llembas.chooseModel', () => view.show('models', { beside: true, focus: 'm-session' }));
   command('llembas.modelSettings', () => view.show('models', { focus: 'm-main' }));
   command('llembas.chooseAutocompleteModel', () => view.show('models', { focus: 'm-autocomplete' }));
-  command('llembas.chooseMainModel', () => view.show('models', { focus: 'm-main' }));
   command('llembas.settings', () => view.show('settings', {}));
   command('llembas.status', () => view.show('status', {}));
   command('llembas.acceptChange', (uri, id) => {
@@ -1667,7 +1770,20 @@ function activate(context) {
     vscode.workspace.onDidCloseTextDocument((doc) => {
       proposals.clear(doc);
       written.delete(doc.uri.toString());
+      saidPrivate.delete(doc.uri.toString());
     }),
+    // A .gitignore that changed, or other folders: what git said before is asked again.
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (/(^|[\\/])\.gitignore$/.test(doc.uri.fsPath || '')) {
+        ignored.forget();
+        askAboutTabs();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      ignored.forget();
+      askAboutTabs();
+    }),
+    vscode.window.tabGroups.onDidChangeTabs(() => askAboutTabs()),
     vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach((e) => proposals.decorate(e))),
     vscode.window.onDidChangeActiveTextEditor((e) => {
       vscode.commands.executeCommand('setContext', 'llembas.hasProposal', !!(e && proposals.pending(e.document)));
@@ -1686,6 +1802,7 @@ function activate(context) {
     proposals.removed,
     proposals.added,
   );
+  askAboutTabs();
 }
 
 function deactivate() {
