@@ -53,6 +53,7 @@ function M.start(opts)
   M.try("sessions", function() require("llembas_ide.sessions").setup() end)
   M.try("keys", function() require("llembas_ide.keys").setup() end)
   M.try("commands", function() require("llembas_ide.commands").setup() end)
+  M.try("directories", function() require("llembas_ide.directories").setup() end)
   M.try("dashboard", function() require("llembas_ide.dashboard").setup() end)
 
   -- The person's own file, last: it may change anything above.

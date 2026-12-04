@@ -234,6 +234,22 @@ local function reveal(path)
   end
 end
 
+--- A directory shown in the tree: it and the directories above it open, the cursor on its row.
+--- False when it is not under the tree's root (or the tree is not open), and nothing changes.
+function M.show_dir(path)
+  if not valid() or not T.root or not path then return false end
+  path = vim.fs.normalize(vim.uv.fs_realpath(path) or path)
+  if not inside(path) then return false end
+  if T.filter ~= "" then T.filter = "" end
+  if path ~= T.root then
+    reveal(path)
+    T.open[path] = true
+  end
+  M.render()
+  if path ~= T.root then go_to(path) end
+  return true
+end
+
 --- Make a file, or a directory when the name ends in `/`. Asks for the name when none is given.
 function M.create(name)
   local base = dir_here()

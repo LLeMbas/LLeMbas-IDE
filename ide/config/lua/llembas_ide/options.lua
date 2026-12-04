@@ -8,6 +8,10 @@ function M.setup()
 
   -- What a file or a model writes is text, never settings or commands: no modelines, no
   -- per-directory configuration files.
+  -- No netrw: a directory opened like a file goes to the tree (directories.lua).
+  vim.g.loaded_netrw = 1
+  vim.g.loaded_netrwPlugin = 1
+
   o.modeline = false
   o.modelines = 0
   o.exrc = false

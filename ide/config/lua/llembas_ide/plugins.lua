@@ -14,7 +14,9 @@ function M.setup()
   mini("files", {
     content = { prefix = function() end }, -- no icon column
     windows = { preview = true, width_preview = 60 },
-    options = { use_as_default_explorer = true },
+    -- Not the default explorer: a directory opened like a file goes to the tree (directories.lua);
+    -- mini.files is <Space>E, and what a directory outside the tree or without the bars opens in.
+    options = { use_as_default_explorer = false },
   })
   mini("pick", { window = { prompt_prefix = "› " } })
   require("llembas_ide").try("mini.pick as vim.ui.select", function() vim.ui.select = require("mini.pick").ui_select end)

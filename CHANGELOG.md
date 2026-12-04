@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed (LLeMbas IDE)
+
+- **A directory opened like a file no longer brings back the old explorer over the bars.**
+  Since beta.8 the tree is the left bar, but mini.files was still Neovim's default explorer, so
+  `llembas-ide .`, `llembas-ide src/` or `:e src/` opened its floating columns on top of the new
+  layout. Now a directory given at the start becomes the working directory: the tree is rooted
+  there and the start screen shows. A directory opened later opens in the tree, with the focus
+  there, and the window keeps the file it showed. mini.files stays on `<Space>E`, and is what a
+  directory outside the tree, or one opened with the bars off, opens in. netrw stays off.
+- The Neovim plugin's tree has `show_dir(path)`: a directory under its root opened and shown.
+
 ## [1.0.0-beta.8] — 2026-12-03
 
 ### Privacy: less is sent by itself (both editors)

@@ -80,6 +80,44 @@ local function one_start()
   vim.notify = function() end
   local L = require("llembas")
   local out = {}
+  if step == "dir" then
+    -- Started with a directory (`llembas-ide sub`): the tree is the only explorer on the screen.
+    local tree = require("llembas.tree")
+    vim.o.columns, vim.o.lines = 160, 45 -- headless starts at 80 columns, where the tree folds away
+    vim.api.nvim_exec_autocmds("VimResized", {})
+    wait(function() return tree.is_open() and table.concat(tree.lines(), "|"):find("inner.txt", 1, true) ~= nil end)
+    local function floats()
+      local n = 0
+      for _, w in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_config(w).relative ~= "" then n = n + 1 end
+      end
+      return n
+    end
+    local function dir_bufs()
+      local n = 0
+      for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        local name = vim.api.nvim_buf_get_name(b)
+        if name ~= "" and vim.fn.isdirectory(name) == 1 then n = n + 1 end
+      end
+      return n
+    end
+    out.cwd = vim.fn.getcwd()
+    out.floats, out.dir_bufs = floats(), dir_bufs()
+    out.dashboard = vim.bo.filetype == "llembas-ide-dashboard"
+    out.tree_lines = tree.lines()
+    out.netrw = vim.fn.exists(":Explore") == 2
+    -- Later: a directory opened like a file goes to the tree, and the window keeps its file.
+    vim.cmd("edit inner.txt")
+    vim.cmd("edit deeper")
+    vim.wait(200)
+    out.later_floats, out.later_dir_bufs = floats(), dir_bufs()
+    out.later_where = require("llembas.layout").where()
+    out.later_code = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(require("llembas.layout").code_win())), ":t")
+    out.later_tree_row = vim.api.nvim_get_current_line()
+    io.stdout:write("RESULT " .. vim.json.encode(out) .. "\n")
+    vim.cmd("qa!")
+    return
+  end
   if step ~= "start" then
     L.setup({ cmd = { "python3", agent }, complete = { auto = true } })
     vim.o.columns, vim.o.lines = 160, 45
@@ -120,9 +158,12 @@ local function one_start()
 end
 
 --- Start the IDE again through its launcher in `dir`; returns the decoded RESULT and what it wrote on stderr.
-local function start(dir, name, env)
+local function start(dir, name, env, args)
   local e = vim.tbl_extend("force", { IDE_LAYOUT_STEP = name, PYTHONDONTWRITEBYTECODE = "1" }, env or {})
-  local done = vim.system({ vim.env.LLEMBAS_IDE_LAUNCHER, "--headless", "-c", "luafile " .. repo .. "/ide/tests/layout.lua" },
+  local argv = { vim.env.LLEMBAS_IDE_LAUNCHER, "--headless" }
+  vim.list_extend(argv, args or {})
+  vim.list_extend(argv, { "-c", "luafile " .. repo .. "/ide/tests/layout.lua" })
+  local done = vim.system(argv,
     { cwd = dir, env = e, text = false }):wait(60000)
   local ok, data = pcall(vim.json.decode, (done.stdout or ""):match("RESULT (%b{})") or "", { luanil = { object = true, array = true } })
   return ok and data or { failed = true, out = done.stdout, code = done.code }, done.stderr or ""
@@ -446,6 +487,22 @@ local function run()
   check("user var: $LLEMBAS_TTY counts as well", err == set .. clear, vim.inspect(err))
   _, err = start(dir_b, "start", {})
   check("user var: in any other terminal nothing is written", err == "", vim.inspect(err))
+
+  -- ── A directory opened like a file. ────────────────────────────────────────────────────────────
+  local proj = work .. "/withdir"
+  vim.fn.mkdir(proj .. "/sub/deeper", "p")
+  vim.fn.writefile({ "x" }, proj .. "/sub/deeper/leaf.txt")
+  vim.fn.writefile({ "y" }, proj .. "/sub/inner.txt")
+  r = start(proj, "dir", {}, { "sub" })
+  local real_sub = vim.uv.fs_realpath(proj .. "/sub")
+  check("a directory at the start: it is the working directory, the start screen shows, no explorer floats over the bars",
+    r.cwd == real_sub and r.dashboard == true and r.floats == 0 and r.dir_bufs == 0 and r.netrw == false, r)
+  check("a directory at the start: the tree is rooted there",
+    type(r.tree_lines) == "table" and table.concat(r.tree_lines, "|"):find("deeper/", 1, true) ~= nil
+    and table.concat(r.tree_lines, "|"):find("inner.txt", 1, true) ~= nil, r.tree_lines)
+  check("a directory later (:e dir): opened in the tree with the focus there, the file stays, nothing floats",
+    r.later_floats == 0 and r.later_dir_bufs == 0 and r.later_where == "tree" and r.later_code == "inner.txt"
+    and type(r.later_tree_row) == "string" and r.later_tree_row:find("deeper/", 1, true) ~= nil, r)
 
   vim.cmd("cd /")
   vim.fn.delete(work, "rf")
