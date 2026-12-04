@@ -18,7 +18,7 @@ local function read_repo_version()
       if v ~= "" then return v end
     end
   end
-  return "1.0.0-beta.8"
+  return "1.0.0-beta.9"
 end
 
 --- The oldest LLeMbas CLI everything here works with (`_lembas/configure` on `serve --stdio`).

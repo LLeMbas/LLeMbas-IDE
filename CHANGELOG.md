@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.0.0-beta.9] — 2026-12-04
+
 ### Fixed (LLeMbas IDE)
 
 - **A directory opened like a file no longer brings back the old explorer over the bars.**
